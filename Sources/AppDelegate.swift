@@ -24,6 +24,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         state.panelFrameProvider = { [weak self] in
             self?.panel?.frame
         }
+        state.onHidePanel = { [weak self] in
+            self?.panel?.orderOut(nil)
+        }
+        state.onShowPanel = { [weak self] in
+            self?.panel?.orderFrontRegardless()
+        }
 
         let rootView = KeyBarView(state: state, modifierManager: modifierManager)
         panel = NonActivatingPanel(rootView: rootView)

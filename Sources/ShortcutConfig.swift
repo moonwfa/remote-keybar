@@ -17,6 +17,7 @@ enum ShortcutAction {
     case openWeChat
     case openAntigravity
     case openDownloads
+    case captureFullScreenAndPaste
 }
 
 struct ShortcutItem: Identifiable {
@@ -82,14 +83,14 @@ enum ShortcutConfig {
         ShortcutItem(id: "send-chat", title: "发送", hint: "⌘↵", action: .key(keyCode: kVK_Return, flags: .maskCommand)),
         ShortcutItem(id: "newline", title: "换行", hint: "⇧↵", action: .key(keyCode: kVK_Return, flags: .maskShift)),
         ShortcutItem(id: "escape", title: "停止", hint: "Esc", action: .key(keyCode: kVK_Escape, flags: [])),
+        ShortcutItem(id: "capture-paste", title: "截屏贴图", symbol: "camera.viewfinder", action: .captureFullScreenAndPaste),
         ShortcutItem(id: "ctrl-c", title: "终端中断", hint: "⌃C", action: .key(keyCode: kVK_ANSI_C, flags: .maskControl)),
         ShortcutItem(id: "cmd-k", title: "快捷命令", hint: "⌘K", action: .key(keyCode: kVK_ANSI_K, flags: .maskCommand)),
         ShortcutItem(id: "find", title: "页内搜索", hint: "⌘F", action: .key(keyCode: kVK_ANSI_F, flags: .maskCommand)),
-        ShortcutItem(id: "paste-plain", title: "纯文本贴", hint: "⌥⇧⌘V", action: .key(keyCode: kVK_ANSI_V, flags: [.maskCommand, .maskShift, .maskAlternate])),
         ShortcutItem(id: "quick-open", title: "找文件", hint: "⌘P", action: .key(keyCode: kVK_ANSI_P, flags: .maskCommand)),
         ShortcutItem(id: "sidebar", title: "侧边栏", hint: "⌘B", action: .key(keyCode: kVK_ANSI_B, flags: .maskCommand)),
         ShortcutItem(id: "next-tab", title: "切标签", hint: "⌃Tab", action: .key(keyCode: kVK_Tab, flags: .maskControl)),
-        ShortcutItem(id: "reopen-tab", title: "恢复标签", hint: "⇧⌘T", action: .key(keyCode: kVK_ANSI_T, flags: [.maskCommand, .maskShift]))
+        ShortcutItem(id: "paste-plain", title: "纯文本贴", hint: "⌥⇧⌘V", action: .key(keyCode: kVK_ANSI_V, flags: [.maskCommand, .maskShift, .maskAlternate]))
     ]
 
     // Tab 2: 窗口与微信（3×4）

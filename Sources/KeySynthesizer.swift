@@ -248,4 +248,108 @@ enum KeySynthesizer {
         let downloads = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Downloads")
         NSWorkspace.shared.open(downloads)
     }
+
+    private static let terminalBundleIDs: Set<String> = [
+        "com.apple.Terminal",
+        "com.googlecode.iterm2",
+        "dev.warp.Warp-Stable",
+        "com.mitchellh.ghostty",
+        "com.github.wez.wezterm",
+        "net.kovidgoyal.kitty",
+        "org.alacritty"
+    ]
+
+    @MainActor
+    static func captureFullScreenAndPaste(
+        beforeHide: @MainActor @escaping () -> Void,
+        afterCaptureShow: @MainActor @escaping () -> Void,
+        completion: @MainActor @escaping (Bool, String) -> Void
+    ) {
+        guard isAccessibilityGranted() else {
+            completion(false, "需授权辅助功能")
+            return
+        }
+
+        let beforeChangeCount = NSPasteboard.general.changeCount
+        let frontmostBundleID = NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? ""
+        let isTerminal = terminalBundleIDs.contains(frontmostBundleID)
+
+        beforeHide()
+
+        inputQueue.async {
+            usleep(120_000)
+
+            // Post macOS built-in fullscreen screenshot-to-clipboard hotkey (⌃⇧⌘3)
+            if let source = CGEventSource(stateID: .hidSystemState),
+               let keyDown = CGEvent(keyboardEventSource: source, virtualKey: CGKeyCode(kVK_ANSI_3), keyDown: true),
+               let keyUp = CGEvent(keyboardEventSource: source, virtualKey: CGKeyCode(kVK_ANSI_3), keyDown: false) {
+                let flags: CGEventFlags = [.maskCommand, .maskShift, .maskControl]
+                keyDown.flags = flags
+                keyUp.flags = flags
+                keyDown.post(tap: .cghidEventTap)
+                usleep(30_000)
+                keyUp.post(tap: .cghidEventTap)
+            }
+
+            var hasNewImage = false
+            for _ in 0..<30 {
+                usleep(40_000)
+                let ready = DispatchQueue.main.sync {
+                    Self.pasteboardHasNewImage(since: beforeChangeCount)
+                }
+                if ready {
+                    hasNewImage = true
+                    break
+                }
+            }
+
+            // Fallback to /usr/sbin/screencapture if ⌃⇧⌘3 is disabled or didn't fire
+            if !hasNewImage {
+                let process = Process()
+                process.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
+                process.arguments = ["-x", "-c"]
+                do {
+                    try process.run()
+                    let deadline = Date().addingTimeInterval(2.0)
+                    while process.isRunning && Date() < deadline {
+                        usleep(40_000)
+                    }
+                    if process.isRunning {
+                        process.terminate()
+                    }
+                } catch {
+                    // Ignore and check pasteboard result below
+                }
+                hasNewImage = DispatchQueue.main.sync {
+                    Self.pasteboardHasNewImage(since: beforeChangeCount)
+                }
+            }
+
+            DispatchQueue.main.async {
+                afterCaptureShow()
+                guard hasNewImage else {
+                    completion(false, "截屏失败")
+                    return
+                }
+
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.09) {
+                    if isTerminal {
+                        sendKey(keyCode: CGKeyCode(kVK_ANSI_V), flags: .maskControl)
+                        completion(true, "已截屏 ⌃V")
+                    } else {
+                        sendKey(keyCode: CGKeyCode(kVK_ANSI_V), flags: .maskCommand)
+                        completion(true, "已截屏贴图")
+                    }
+                }
+            }
+        }
+    }
+
+    @MainActor
+    private static func pasteboardHasNewImage(since beforeCount: Int) -> Bool {
+        let pb = NSPasteboard.general
+        guard pb.changeCount != beforeCount else { return false }
+        guard let types = pb.types else { return false }
+        return types.contains(.png) || types.contains(.tiff)
+    }
 }

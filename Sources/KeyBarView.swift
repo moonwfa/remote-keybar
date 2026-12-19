@@ -33,8 +33,11 @@ final class KeyBarState: ObservableObject {
 
     var onLayoutChange: (() -> Void)?
     var panelFrameProvider: (() -> NSRect?)?
+    var onHidePanel: (() -> Void)?
+    var onShowPanel: (() -> Void)?
 
     private var feedbackClearWork: DispatchWorkItem?
+    private var isCapturingScreen = false
 
     init() {
         self.isCollapsed = UserDefaults.standard.bool(forKey: Self.collapsedKey)
@@ -106,6 +109,28 @@ final class KeyBarState: ObservableObject {
         case .openDownloads:
             KeySynthesizer.openDownloads()
             showFeedback("打开下载")
+
+        case .captureFullScreenAndPaste:
+            guard !isCapturingScreen else { return }
+            if !KeySynthesizer.isAccessibilityGranted() {
+                isAccessibilityGranted = false
+                showFeedback("需授权辅助功能")
+                return
+            }
+            isCapturingScreen = true
+            modifierManager.consumeArmedModifiersAfterPanelKey()
+            KeySynthesizer.captureFullScreenAndPaste(
+                beforeHide: { [weak self] in
+                    self?.onHidePanel?()
+                },
+                afterCaptureShow: { [weak self] in
+                    self?.onShowPanel?()
+                },
+                completion: { [weak self] _, message in
+                    self?.isCapturingScreen = false
+                    self?.showFeedback(message)
+                }
+            )
         }
     }
 
