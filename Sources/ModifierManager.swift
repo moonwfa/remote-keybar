@@ -120,6 +120,10 @@ final class ModifierManager: ObservableObject {
         states[modifier] ?? .off
     }
 
+    func setVisualStateForPreview(_ state: ModifierState, for modifier: StickyModifier) {
+        states[modifier] = state
+    }
+
     func toggle(_ modifier: StickyModifier) {
         let current = state(for: modifier)
         let now = Date()

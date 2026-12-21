@@ -6,11 +6,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let state = KeyBarState()
     private let modifierManager = ModifierManager()
 
-    private var panel: NonActivatingPanel!
+    private var primaryPanel: NonActivatingPanel!
+    private var secondaryPanel: NonActivatingPanel!
+    private var isUserHidden = false
+
     private var statusItem: NSStatusItem!
     private var menu: NSMenu!
     private var toggleCollapseItem: NSMenuItem!
     private var largeSizeItem: NSMenuItem!
+    private var modeItems: [DesignTokens.LayoutMode: NSMenuItem] = [:]
+    private var dockLeftItem: NSMenuItem!
+    private var dockRightItem: NSMenuItem!
     private var permissionItem: NSMenuItem!
     private var permissionTimer: Timer?
     private var sleepObserver: NSObjectProtocol?
@@ -19,24 +25,40 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NSApp.setActivationPolicy(.accessory)
 
         state.onLayoutChange = { [weak self] in
-            self?.syncPanelSize()
+            self?.syncPanels(modeChanged: false)
         }
-        state.panelFrameProvider = { [weak self] in
-            self?.panel?.frame
+        state.onLayoutModeChange = { [weak self] in
+            self?.syncPanels(modeChanged: true)
+        }
+        state.panelFramesProvider = { [weak self] in
+            guard let self else { return [] }
+            var frames: [NSRect] = []
+            if self.primaryPanel?.isVisible == true {
+                frames.append(self.primaryPanel.frame)
+            }
+            if self.secondaryPanel?.isVisible == true {
+                frames.append(self.secondaryPanel.frame)
+            }
+            return frames
+        }
+        state.maxPanelHeightProvider = { [weak self] in
+            self?.primaryPanel?.maxAvailableHeight() ?? 900
         }
         state.onHidePanel = { [weak self] in
-            self?.panel?.orderOut(nil)
+            self?.primaryPanel?.orderOut(nil)
+            self?.secondaryPanel?.orderOut(nil)
         }
         state.onShowPanel = { [weak self] in
-            self?.panel?.orderFrontRegardless()
+            self?.showActivePanelsIfNotHidden()
         }
 
-        let rootView = KeyBarView(state: state, modifierManager: modifierManager)
-        panel = NonActivatingPanel(rootView: rootView)
+        let primaryView = KeyBarView(state: state, modifierManager: modifierManager, role: .primary)
+        primaryPanel = NonActivatingPanel(rootView: primaryView)
 
-        let initialSize = currentPanelSize()
-        panel.restoreInitialPosition(for: initialSize)
-        panel.orderFrontRegardless()
+        let secondaryView = KeyBarView(state: state, modifierManager: modifierManager, role: .dualLeft)
+        secondaryPanel = NonActivatingPanel(rootView: secondaryView)
+
+        syncPanels(modeChanged: true)
 
         setupStatusItem()
         startPermissionPolling()
@@ -60,30 +82,106 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         modifierManager.releaseAll()
     }
 
-    private func currentPanelSize() -> NSSize {
-        if state.isCollapsed {
-            return state.preferredPanelSize(hasActiveModifierBanner: modifierManager.hasAnyActive)
+    private func showActivePanelsIfNotHidden() {
+        guard !isUserHidden else { return }
+        primaryPanel?.orderFrontRegardless()
+        if !state.isCollapsed && state.layoutMode == .dualRail {
+            secondaryPanel?.orderFrontRegardless()
+        } else {
+            secondaryPanel?.orderOut(nil)
         }
-        if let hosting = panel?.contentView {
-            hosting.layoutSubtreeIfNeeded()
-            let fit = hosting.fittingSize
-            if fit.width > 100 && fit.height > 100 {
-                return NSSize(width: state.sizePreset.panelWidth, height: ceil(fit.height))
-            }
-        }
-        return state.preferredPanelSize(hasActiveModifierBanner: modifierManager.hasAnyActive)
     }
 
-    private func syncPanelSize() {
-        let newSize = currentPanelSize()
-        panel.resizeKeepingTopRight(to: newSize)
-        DispatchQueue.main.async { [weak self] in
-            guard let self else { return }
-            let refined = self.currentPanelSize()
-            if abs(refined.height - self.panel.frame.height) > 1 || abs(refined.width - self.panel.frame.width) > 1 {
-                self.panel.resizeKeepingTopRight(to: refined)
+    private func storageConfigForPrimary() -> (key: String?, anchor: PanelAnchor, defaultPlacement: DefaultPlacement) {
+        if state.isCollapsed {
+            return (nil, .topRight, .bottomRight)
+        }
+        switch state.layoutMode {
+        case .panel:
+            return (NonActivatingPanel.panelStorageKey, .topRight, .bottomRight)
+        case .singleRail:
+            return (NonActivatingPanel.singleRailStorageKey, .topRight, .rightEdgeCentered)
+        case .dualRail:
+            return (NonActivatingPanel.dualRightStorageKey, .topRight, .rightEdgeCentered)
+        }
+    }
+
+    private func currentPrimarySize() -> NSSize {
+        let maxHeight = primaryPanel?.maxAvailableHeight() ?? 900
+        if state.isCollapsed {
+            return state.preferredPrimarySize(hasActiveModifierBanner: modifierManager.hasAnyActive, maxHeight: maxHeight)
+        }
+        if let hosting = primaryPanel?.contentView {
+            hosting.layoutSubtreeIfNeeded()
+            let fit = hosting.fittingSize
+            let expectedWidth = state.layoutMode == .panel ? state.sizePreset.panelWidth : state.sizePreset.railWidth
+            if fit.width > 40 && fit.height > 80 {
+                return NSSize(width: expectedWidth, height: ceil(min(fit.height, maxHeight)))
             }
         }
+        return state.preferredPrimarySize(hasActiveModifierBanner: modifierManager.hasAnyActive, maxHeight: maxHeight)
+    }
+
+    private func currentSecondarySize() -> NSSize {
+        let maxHeight = secondaryPanel?.maxAvailableHeight() ?? 900
+        if let hosting = secondaryPanel?.contentView {
+            hosting.layoutSubtreeIfNeeded()
+            let fit = hosting.fittingSize
+            if fit.width > 40 && fit.height > 80 {
+                return NSSize(width: state.sizePreset.railWidth, height: ceil(min(fit.height, maxHeight)))
+            }
+        }
+        return state.preferredDualLeftSize(hasActiveModifierBanner: modifierManager.hasAnyActive, maxHeight: maxHeight)
+    }
+
+    private func syncPanels(modeChanged: Bool) {
+        let config = storageConfigForPrimary()
+        primaryPanel.configureStorage(key: config.key, anchor: config.anchor)
+
+        let primarySize = state.preferredPrimarySize(
+            hasActiveModifierBanner: modifierManager.hasAnyActive,
+            maxHeight: primaryPanel.maxAvailableHeight()
+        )
+        if modeChanged {
+            primaryPanel.restorePosition(for: primarySize, defaultPlacement: config.defaultPlacement)
+        } else {
+            primaryPanel.resizeKeepingAnchor(to: primarySize)
+        }
+
+        if !state.isCollapsed && state.layoutMode == .dualRail {
+            secondaryPanel.configureStorage(key: NonActivatingPanel.dualLeftStorageKey, anchor: .topLeft)
+            let secondarySize = state.preferredDualLeftSize(
+                hasActiveModifierBanner: modifierManager.hasAnyActive,
+                maxHeight: secondaryPanel.maxAvailableHeight()
+            )
+            if modeChanged || !secondaryPanel.isVisible {
+                secondaryPanel.restorePosition(for: secondarySize, defaultPlacement: .leftEdgeCentered)
+            } else {
+                secondaryPanel.resizeKeepingAnchor(to: secondarySize)
+            }
+        } else {
+            secondaryPanel.orderOut(nil)
+        }
+
+        showActivePanelsIfNotHidden()
+
+        // Refine height on next runloop pass after SwiftUI lays out the new content
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            let refinedPrimary = self.currentPrimarySize()
+            if abs(refinedPrimary.height - self.primaryPanel.frame.height) > 1
+                || abs(refinedPrimary.width - self.primaryPanel.frame.width) > 1 {
+                self.primaryPanel.resizeKeepingAnchor(to: refinedPrimary)
+            }
+            if !self.state.isCollapsed && self.state.layoutMode == .dualRail {
+                let refinedSecondary = self.currentSecondarySize()
+                if abs(refinedSecondary.height - self.secondaryPanel.frame.height) > 1
+                    || abs(refinedSecondary.width - self.secondaryPanel.frame.width) > 1 {
+                    self.secondaryPanel.resizeKeepingAnchor(to: refinedSecondary)
+                }
+            }
+        }
+
         refreshMenuState()
     }
 
@@ -113,13 +211,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         menu.addItem(.separator())
 
+        for mode in DesignTokens.LayoutMode.allCases {
+            let item = NSMenuItem(title: mode.menuTitle, action: #selector(selectLayoutMode(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = mode.rawValue
+            modeItems[mode] = item
+            menu.addItem(item)
+        }
+
+        menu.addItem(.separator())
+
+        dockLeftItem = NSMenuItem(title: "单竖条靠左贴边", action: #selector(dockSingleRailLeft), keyEquivalent: "")
+        dockLeftItem.target = self
+        menu.addItem(dockLeftItem)
+
+        dockRightItem = NSMenuItem(title: "单竖条靠右贴边", action: #selector(dockSingleRailRight), keyEquivalent: "")
+        dockRightItem.target = self
+        menu.addItem(dockRightItem)
+
+        let resetPosItem = NSMenuItem(title: "重置当前形态位置", action: #selector(resetPanelPosition), keyEquivalent: "")
+        resetPosItem.target = self
+        menu.addItem(resetPosItem)
+
         let releaseItem = NSMenuItem(title: "释放所有修饰键", action: #selector(releaseAllModifiers), keyEquivalent: "")
         releaseItem.target = self
         menu.addItem(releaseItem)
-
-        let resetPosItem = NSMenuItem(title: "重置面板位置（右下角）", action: #selector(resetPanelPosition), keyEquivalent: "")
-        resetPosItem.target = self
-        menu.addItem(resetPosItem)
 
         permissionItem = NSMenuItem(title: "辅助功能权限：检查中", action: #selector(handlePermissionMenuClick), keyEquivalent: "")
         permissionItem.target = self
@@ -138,6 +254,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func refreshMenuState() {
         toggleCollapseItem?.title = state.isCollapsed ? "展开面板" : "收起为胶囊"
         largeSizeItem?.state = state.sizePreset == .large ? .on : .off
+
+        for (mode, item) in modeItems {
+            item.state = state.layoutMode == mode ? .on : .off
+        }
+
+        let isSingleRail = state.layoutMode == .singleRail && !state.isCollapsed
+        dockLeftItem?.isEnabled = isSingleRail
+        dockRightItem?.isEnabled = isSingleRail
+
         if state.isAccessibilityGranted {
             permissionItem?.title = "辅助功能权限：已授权"
         } else {
@@ -160,7 +285,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 if granted != self.state.isAccessibilityGranted {
                     self.state.isAccessibilityGranted = granted
                     self.refreshMenuState()
-                    self.syncPanelSize()
+                    self.syncPanels(modeChanged: false)
                     self.schedulePermissionTimer(interval: granted ? 5.0 : 1.5)
                 }
             }
@@ -168,24 +293,58 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc private func togglePanelVisibility() {
-        if panel.isVisible {
-            panel.orderOut(nil)
+        if isUserHidden || !primaryPanel.isVisible {
+            isUserHidden = false
+            syncPanels(modeChanged: false)
         } else {
-            let size = state.preferredPanelSize(hasActiveModifierBanner: modifierManager.hasAnyActive)
-            panel.resizeKeepingTopRight(to: size)
-            panel.orderFrontRegardless()
+            isUserHidden = true
+            primaryPanel.orderOut(nil)
+            secondaryPanel.orderOut(nil)
         }
     }
 
     @objc private func toggleCollapsed() {
-        if !panel.isVisible {
-            panel.orderFrontRegardless()
-        }
+        isUserHidden = false
         state.isCollapsed.toggle()
     }
 
     @objc private func toggleLargeSize() {
         state.sizePreset = state.sizePreset == .large ? .standard : .large
+    }
+
+    @objc private func selectLayoutMode(_ sender: NSMenuItem) {
+        guard let raw = sender.representedObject as? String,
+              let mode = DesignTokens.LayoutMode(rawValue: raw) else { return }
+        isUserHidden = false
+        if state.isCollapsed {
+            state.layoutMode = mode
+            state.isCollapsed = false
+        } else {
+            state.layoutMode = mode
+        }
+        state.showFeedback("已切\(mode.displayName)")
+    }
+
+    @objc private func dockSingleRailLeft() {
+        guard state.layoutMode == .singleRail else { return }
+        isUserHidden = false
+        state.isCollapsed = false
+        let size = currentPrimarySize()
+        primaryPanel.configureStorage(key: NonActivatingPanel.singleRailStorageKey, anchor: .topLeft)
+        primaryPanel.resetPosition(for: size, placement: .leftEdgeCentered)
+        showActivePanelsIfNotHidden()
+        state.showFeedback("已靠左贴边")
+    }
+
+    @objc private func dockSingleRailRight() {
+        guard state.layoutMode == .singleRail else { return }
+        isUserHidden = false
+        state.isCollapsed = false
+        let size = currentPrimarySize()
+        primaryPanel.configureStorage(key: NonActivatingPanel.singleRailStorageKey, anchor: .topRight)
+        primaryPanel.resetPosition(for: size, placement: .rightEdgeCentered)
+        showActivePanelsIfNotHidden()
+        state.showFeedback("已靠右贴边")
     }
 
     @objc private func releaseAllModifiers() {
@@ -194,9 +353,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc private func resetPanelPosition() {
-        let size = state.preferredPanelSize(hasActiveModifierBanner: modifierManager.hasAnyActive)
-        panel.resetToBottomRight(for: size)
-        panel.orderFrontRegardless()
+        isUserHidden = false
+        let primarySize = state.preferredPrimarySize(
+            hasActiveModifierBanner: modifierManager.hasAnyActive,
+            maxHeight: primaryPanel.maxAvailableHeight()
+        )
+        switch state.layoutMode {
+        case .panel:
+            primaryPanel.configureStorage(key: NonActivatingPanel.panelStorageKey, anchor: .topRight)
+            primaryPanel.resetPosition(for: primarySize, placement: .bottomRight)
+        case .singleRail:
+            primaryPanel.configureStorage(key: NonActivatingPanel.singleRailStorageKey, anchor: .topRight)
+            primaryPanel.resetPosition(for: primarySize, placement: .rightEdgeCentered)
+        case .dualRail:
+            primaryPanel.configureStorage(key: NonActivatingPanel.dualRightStorageKey, anchor: .topRight)
+            primaryPanel.resetPosition(for: primarySize, placement: .rightEdgeCentered)
+            let secondarySize = state.preferredDualLeftSize(
+                hasActiveModifierBanner: modifierManager.hasAnyActive,
+                maxHeight: secondaryPanel.maxAvailableHeight()
+            )
+            secondaryPanel.configureStorage(key: NonActivatingPanel.dualLeftStorageKey, anchor: .topLeft)
+            secondaryPanel.resetPosition(for: secondarySize, placement: .leftEdgeCentered)
+        }
+        showActivePanelsIfNotHidden()
+        state.showFeedback("已重置位置")
     }
 
     @objc private func handlePermissionMenuClick() {

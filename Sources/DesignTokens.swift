@@ -40,6 +40,7 @@ enum DesignTokens {
     static let success = dynamicColor(light: 0x16A34A, dark: 0x4ADE80)
     static let warning = dynamicColor(light: 0xD97706, dark: 0xFBBF24)
     static let warningSoft = dynamicColor(light: 0xD97706, dark: 0xFBBF24, alpha: 0.14)
+    static let warningForeground = dynamicColor(light: 0xFFFFFF, dark: 0x14171F)
     static let danger = dynamicColor(light: 0xDC2626, dark: 0xF87171)
 
     // 3 radii max
@@ -55,6 +56,38 @@ enum DesignTokens {
         static let sm: CGFloat = 8
         static let md: CGFloat = 12
         static let lg: CGFloat = 16
+    }
+
+    enum LayoutMode: String, CaseIterable, Identifiable {
+        case panel
+        case singleRail
+        case dualRail
+
+        var id: String { rawValue }
+
+        var displayName: String {
+            switch self {
+            case .panel: return "大面板"
+            case .singleRail: return "单竖条"
+            case .dualRail: return "双竖条"
+            }
+        }
+
+        var menuTitle: String {
+            switch self {
+            case .panel: return "大面板（电脑推荐）"
+            case .singleRail: return "单竖条（小屏紧凑）"
+            case .dualRail: return "双竖条（左右分栏 · 手机推荐）"
+            }
+        }
+
+        var symbol: String {
+            switch self {
+            case .panel: return "square.grid.2x2"
+            case .singleRail: return "sidebar.right"
+            case .dualRail: return "rectangle.split.3x1"
+            }
+        }
     }
 
     enum SizePreset: String, CaseIterable {
@@ -102,6 +135,51 @@ enum DesignTokens {
             case .large: return .system(size: 13, weight: .medium)
             }
         }
+
+        // Rail-specific tokens (singleRail & dualRail)
+        var railWidth: CGFloat {
+            switch self {
+            case .standard: return 76
+            case .large: return 98
+            }
+        }
+
+        var railKeyHeight: CGFloat {
+            switch self {
+            case .standard: return 34
+            case .large: return 44
+            }
+        }
+
+        var railModifierHeight: CGFloat {
+            switch self {
+            case .standard: return 26
+            case .large: return 34
+            }
+        }
+
+        var railLabelFont: Font {
+            switch self {
+            case .standard: return .system(size: 11, weight: .medium)
+            case .large: return .system(size: 13, weight: .semibold)
+            }
+        }
+
+        var railHintFont: Font {
+            switch self {
+            case .standard: return .system(size: 9.5, weight: .regular, design: .monospaced)
+            case .large: return .system(size: 10.5, weight: .regular, design: .monospaced)
+            }
+        }
+
+        var railIconSize: CGFloat {
+            switch self {
+            case .standard: return 10
+            case .large: return 11.5
+            }
+        }
+
+        var railSpacing: CGFloat { 4 }
 
         var displayName: String {
             switch self {

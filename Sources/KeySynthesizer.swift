@@ -52,7 +52,7 @@ enum KeySynthesizer {
         }
     }
 
-    static func smartScroll(up: Bool, excludePanelFrame: NSRect?) {
+    static func smartScroll(up: Bool, excludePanelFrames: [NSRect]) {
         let myBundleID = Bundle.main.bundleIdentifier
         let targetApp = NSWorkspace.shared.frontmostApplication
         let targetPID: pid_t? = {
@@ -62,11 +62,11 @@ enum KeySynthesizer {
             return nil
         }()
 
-        let excludeQuartzRect = excludePanelFrame.map { appKitRectToQuartz($0) }
+        let excludeQuartzRects = excludePanelFrames.map { appKitRectToQuartz($0) }
 
         inputQueue.async {
             guard let pid = targetPID,
-                  let targetPoint = findSafeScrollPoint(for: pid, avoiding: excludeQuartzRect) else {
+                  let targetPoint = findSafeScrollPoint(for: pid, avoiding: excludeQuartzRects) else {
                 let fallbackCode = up ? CGKeyCode(kVK_PageUp) : CGKeyCode(kVK_PageDown)
                 postSimpleKey(keyCode: fallbackCode, flags: [])
                 return
@@ -123,7 +123,7 @@ enum KeySynthesizer {
         )
     }
 
-    private static func findSafeScrollPoint(for pid: pid_t, avoiding panelRect: CGRect?) -> CGPoint? {
+    private static func findSafeScrollPoint(for pid: pid_t, avoiding panelRects: [CGRect]) -> CGPoint? {
         guard let rawList = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else {
             return nil
         }
@@ -161,9 +161,9 @@ enum KeySynthesizer {
             CGPoint(x: windowBounds.minX + windowBounds.width * 0.78, y: windowBounds.minY + windowBounds.height * 0.28)
         ]
 
-        if let panelRect {
-            let paddedPanel = panelRect.insetBy(dx: -8, dy: -8)
-            for point in candidates where windowBounds.contains(point) && !paddedPanel.contains(point) {
+        if !panelRects.isEmpty {
+            let paddedPanels = panelRects.map { $0.insetBy(dx: -8, dy: -8) }
+            for point in candidates where windowBounds.contains(point) && !paddedPanels.contains(where: { $0.contains(point) }) {
                 return point
             }
         }

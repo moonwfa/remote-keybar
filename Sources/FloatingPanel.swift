@@ -1,6 +1,17 @@
 import AppKit
 import SwiftUI
 
+enum PanelAnchor {
+    case topLeft
+    case topRight
+}
+
+enum DefaultPlacement {
+    case bottomRight
+    case rightEdgeCentered
+    case leftEdgeCentered
+}
+
 final class FirstMouseHostingView<Content: View>: NSHostingView<Content> {
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool {
         true
@@ -8,9 +19,15 @@ final class FirstMouseHostingView<Content: View>: NSHostingView<Content> {
 }
 
 final class NonActivatingPanel: NSPanel {
-    private static let originXKey = "panel.originX"
-    private static let originYKey = "panel.originY"
+    static let legacyOriginXKey = "panel.originX"
+    static let legacyOriginYKey = "panel.originY"
+    static let panelStorageKey = "panel.pos.panel"
+    static let singleRailStorageKey = "panel.pos.singleRail"
+    static let dualLeftStorageKey = "panel.pos.dualLeft"
+    static let dualRightStorageKey = "panel.pos.dualRight"
 
+    private var storageKey: String?
+    private var anchor: PanelAnchor = .topRight
     private var moveObserver: NSObjectProtocol?
     private var suppressOriginSave = false
 
@@ -48,7 +65,7 @@ final class NonActivatingPanel: NSPanel {
             queue: .main
         ) { [weak self] _ in
             guard let self, !self.suppressOriginSave else { return }
-            self.saveTopRightCorner()
+            self.saveAnchorPosition()
         }
     }
 
@@ -58,42 +75,95 @@ final class NonActivatingPanel: NSPanel {
         }
     }
 
-    func restoreInitialPosition(for size: NSSize) {
-        let defaults = UserDefaults.standard
-        if defaults.object(forKey: Self.originXKey) != nil,
-           defaults.object(forKey: Self.originYKey) != nil {
-            let savedRightX = CGFloat(defaults.double(forKey: Self.originXKey))
-            let savedTopY = CGFloat(defaults.double(forKey: Self.originYKey))
-            let origin = NSPoint(x: savedRightX - size.width, y: savedTopY - size.height)
-            applyClampedFrame(NSRect(origin: origin, size: size))
-        } else {
-            resetToBottomRight(for: size)
-        }
+    func configureStorage(key: String?, anchor: PanelAnchor) {
+        self.storageKey = key
+        self.anchor = anchor
     }
 
-    func resetToBottomRight(for size: NSSize) {
+    func restorePosition(for size: NSSize, defaultPlacement: DefaultPlacement) {
+        let defaults = UserDefaults.standard
+        if let key = storageKey {
+            let xKey = "\(key).x"
+            let yKey = "\(key).y"
+            if defaults.object(forKey: xKey) != nil,
+               defaults.object(forKey: yKey) != nil {
+                let savedX = CGFloat(defaults.double(forKey: xKey))
+                let savedY = CGFloat(defaults.double(forKey: yKey))
+                let origin = originForAnchor(anchorX: savedX, anchorY: savedY, size: size)
+                applyClampedFrame(NSRect(origin: origin, size: size))
+                return
+            }
+            if key == Self.panelStorageKey,
+               defaults.object(forKey: Self.legacyOriginXKey) != nil,
+               defaults.object(forKey: Self.legacyOriginYKey) != nil {
+                let savedRightX = CGFloat(defaults.double(forKey: Self.legacyOriginXKey))
+                let savedTopY = CGFloat(defaults.double(forKey: Self.legacyOriginYKey))
+                let origin = NSPoint(x: savedRightX - size.width, y: savedTopY - size.height)
+                applyClampedFrame(NSRect(origin: origin, size: size))
+                return
+            }
+        }
+        resetPosition(for: size, placement: defaultPlacement)
+    }
+
+    func resetPosition(for size: NSSize, placement: DefaultPlacement) {
         let visible = (screen ?? NSScreen.main ?? NSScreen.screens.first)?.visibleFrame
             ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
-        let margin: CGFloat = 20
-        let origin = NSPoint(
-            x: visible.maxX - size.width - margin,
-            y: visible.minY + margin
-        )
+        let origin: NSPoint
+        switch placement {
+        case .bottomRight:
+            let margin: CGFloat = 20
+            origin = NSPoint(
+                x: visible.maxX - size.width - margin,
+                y: visible.minY + margin
+            )
+        case .rightEdgeCentered:
+            let margin: CGFloat = 8
+            origin = NSPoint(
+                x: visible.maxX - size.width - margin,
+                y: visible.midY - size.height / 2
+            )
+        case .leftEdgeCentered:
+            let margin: CGFloat = 8
+            origin = NSPoint(
+                x: visible.minX + margin,
+                y: visible.midY - size.height / 2
+            )
+        }
         applyClampedFrame(NSRect(origin: origin, size: size))
-        saveTopRightCorner()
+        saveAnchorPosition()
     }
 
-    func resizeKeepingTopRight(to newSize: NSSize) {
+    func resizeKeepingAnchor(to newSize: NSSize) {
         let currentFrame = frame
-        let topRightX = currentFrame.maxX
-        let topRightY = currentFrame.maxY
-        let targetFrame = NSRect(
-            x: topRightX - newSize.width,
-            y: topRightY - newSize.height,
-            width: newSize.width,
-            height: newSize.height
-        )
-        applyClampedFrame(targetFrame)
+        let origin: NSPoint
+        switch anchor {
+        case .topRight:
+            origin = NSPoint(
+                x: currentFrame.maxX - newSize.width,
+                y: currentFrame.maxY - newSize.height
+            )
+        case .topLeft:
+            origin = NSPoint(
+                x: currentFrame.minX,
+                y: currentFrame.maxY - newSize.height
+            )
+        }
+        applyClampedFrame(NSRect(origin: origin, size: newSize))
+    }
+
+    func maxAvailableHeight() -> CGFloat {
+        let visible = targetScreenVisibleFrame(for: frame)
+        return max(320, visible.height - 20)
+    }
+
+    private func originForAnchor(anchorX: CGFloat, anchorY: CGFloat, size: NSSize) -> NSPoint {
+        switch anchor {
+        case .topRight:
+            return NSPoint(x: anchorX - size.width, y: anchorY - size.height)
+        case .topLeft:
+            return NSPoint(x: anchorX, y: anchorY - size.height)
+        }
     }
 
     private func applyClampedFrame(_ desired: NSRect) {
@@ -114,9 +184,12 @@ final class NonActivatingPanel: NSPanel {
             ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
     }
 
-    private func saveTopRightCorner() {
+    private func saveAnchorPosition() {
+        guard let key = storageKey else { return }
         let defaults = UserDefaults.standard
-        defaults.set(Double(frame.maxX), forKey: Self.originXKey)
-        defaults.set(Double(frame.maxY), forKey: Self.originYKey)
+        let xValue: Double = anchor == .topLeft ? Double(frame.minX) : Double(frame.maxX)
+        let yValue: Double = Double(frame.maxY)
+        defaults.set(xValue, forKey: "\(key).x")
+        defaults.set(yValue, forKey: "\(key).y")
     }
 }

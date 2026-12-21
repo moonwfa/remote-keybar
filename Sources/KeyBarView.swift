@@ -2,11 +2,18 @@ import AppKit
 import Combine
 import SwiftUI
 
+enum PanelRole {
+    case primary
+    case dualLeft
+}
+
 @MainActor
 final class KeyBarState: ObservableObject {
     private static let collapsedKey = "ui.collapsed"
     private static let sizePresetKey = "ui.sizePreset"
     private static let activeTabKey = "ui.activeTab"
+    private static let layoutModeKey = "ui.layoutMode"
+    private static let railSectionKey = "ui.railSection"
 
     @Published var isCollapsed: Bool {
         didSet {
@@ -22,9 +29,22 @@ final class KeyBarState: ObservableObject {
         }
     }
 
+    @Published var layoutMode: DesignTokens.LayoutMode {
+        didSet {
+            UserDefaults.standard.set(layoutMode.rawValue, forKey: Self.layoutModeKey)
+            onLayoutModeChange?()
+        }
+    }
+
     @Published var activeTab: ShortcutTab {
         didSet {
             UserDefaults.standard.set(activeTab.rawValue, forKey: Self.activeTabKey)
+        }
+    }
+
+    @Published var activeRailSection: RailSection {
+        didSet {
+            UserDefaults.standard.set(activeRailSection.rawValue, forKey: Self.railSectionKey)
         }
     }
 
@@ -32,7 +52,9 @@ final class KeyBarState: ObservableObject {
     @Published var feedbackText: String?
 
     var onLayoutChange: (() -> Void)?
-    var panelFrameProvider: (() -> NSRect?)?
+    var onLayoutModeChange: (() -> Void)?
+    var panelFramesProvider: (() -> [NSRect])?
+    var maxPanelHeightProvider: (() -> CGFloat)?
     var onHidePanel: (() -> Void)?
     var onShowPanel: (() -> Void)?
 
@@ -47,11 +69,23 @@ final class KeyBarState: ObservableObject {
         } else {
             self.sizePreset = .standard
         }
+        if let rawMode = UserDefaults.standard.string(forKey: Self.layoutModeKey),
+           let mode = DesignTokens.LayoutMode(rawValue: rawMode) {
+            self.layoutMode = mode
+        } else {
+            self.layoutMode = .panel
+        }
         if let rawTab = UserDefaults.standard.string(forKey: Self.activeTabKey),
            let tab = ShortcutTab(rawValue: rawTab) {
             self.activeTab = tab
         } else {
             self.activeTab = .ai
+        }
+        if let rawSection = UserDefaults.standard.string(forKey: Self.railSectionKey),
+           let section = RailSection(rawValue: rawSection) {
+            self.activeRailSection = section
+        } else {
+            self.activeRailSection = .core
         }
     }
 
@@ -91,7 +125,7 @@ final class KeyBarState: ObservableObject {
                 showFeedback("需授权辅助功能")
                 return
             }
-            KeySynthesizer.smartScroll(up: up, excludePanelFrame: panelFrameProvider?())
+            KeySynthesizer.smartScroll(up: up, excludePanelFrames: panelFramesProvider?() ?? [])
             showFeedback(up ? "已上翻" : "已下翻")
 
         case .cycleInputSource:
@@ -134,51 +168,138 @@ final class KeyBarState: ObservableObject {
         }
     }
 
-    func preferredPanelSize(hasActiveModifierBanner: Bool) -> NSSize {
+    func switchLayoutMode(_ mode: DesignTokens.LayoutMode) {
+        guard layoutMode != mode else { return }
+        layoutMode = mode
+        if isCollapsed {
+            isCollapsed = false
+        }
+        showFeedback("已切\(mode.displayName)")
+    }
+
+    func railKeysHeight(count: Int) -> CGFloat {
+        guard count > 0 else { return 0 }
+        return CGFloat(count) * sizePreset.railKeyHeight + CGFloat(count - 1) * sizePreset.railSpacing
+    }
+
+    func singleRailChromeHeight(hasActiveModifierBanner: Bool) -> CGFloat {
+        let isLarge = sizePreset == .large
+        let padding: CGFloat = 16
+        let header: CGFloat = 16
+        let modeSwitcher: CGFloat = isLarge ? 26 : 22
+        let controls: CGFloat = isLarge ? 26 : 22
+        let banner: CGFloat = isAccessibilityGranted ? 0 : (isLarge ? 28 : 24) + 5
+        let modGrid: CGFloat = sizePreset.railModifierHeight * 2 + 4
+        let modClear: CGFloat = hasActiveModifierBanner ? (isLarge ? 20 : 18) + 4 : 0
+        let sectionTabs: CGFloat = (isLarge ? 26 : 22) * 2 + 3 + 6
+        let gaps: CGFloat = 5 * 5
+        return padding + header + modeSwitcher + controls + banner + modGrid + modClear + sectionTabs + gaps
+    }
+
+    func dualLeftChromeHeight(hasActiveModifierBanner: Bool) -> CGFloat {
+        let isLarge = sizePreset == .large
+        let padding: CGFloat = 16
+        let header: CGFloat = 16
+        let modeSwitcher: CGFloat = isLarge ? 26 : 22
+        let banner: CGFloat = isAccessibilityGranted ? 0 : (isLarge ? 28 : 24) + 5
+        let modGrid: CGFloat = sizePreset.railModifierHeight * 2 + 4
+        let modClear: CGFloat = hasActiveModifierBanner ? (isLarge ? 20 : 18) + 4 : 0
+        let gaps: CGFloat = 5 * 4
+        return padding + header + modeSwitcher + banner + modGrid + modClear + gaps
+    }
+
+    func dualRightChromeHeight() -> CGFloat {
+        let isLarge = sizePreset == .large
+        let padding: CGFloat = 16
+        let header: CGFloat = 16
+        let controls: CGFloat = isLarge ? 26 : 22
+        let tabs: CGFloat = (isLarge ? 26 : 22) + 6
+        let gaps: CGFloat = 5 * 3
+        return padding + header + controls + tabs + gaps
+    }
+
+    func preferredPrimarySize(hasActiveModifierBanner: Bool, maxHeight: CGFloat? = nil) -> NSSize {
         if isCollapsed {
             let width: CGFloat = hasActiveModifierBanner ? 168 : 126
             return NSSize(width: width, height: 38)
         }
 
-        let width = sizePreset.panelWidth
-        let padding: CGFloat = 12 * 2
-        let headerHeight: CGFloat = 28
-        let bannerHeight: CGFloat = isAccessibilityGranted ? 0 : (sizePreset == .large ? 44 : 40) + 8
-        let modifierHeight = sizePreset.modifierHeight
-        let modifierHintHeight: CGFloat = hasActiveModifierBanner ? 24 : 0
-        let coreHeight = sizePreset.keyHeight * 2 + 6
-        let pagingHeight = sizePreset.keyHeight
-        let dividerAndLabels: CGFloat = 1 + 8 + 8
-        let tabBarHeight: CGFloat = sizePreset == .large ? 32 : 28
-        let tabGridHeight = sizePreset.keyHeight * 3 + 6 * 2
-        let verticalGaps: CGFloat = 8 + 8 + 6 + 8 + 8 + 8 + (hasActiveModifierBanner ? 4 : 0)
+        let effectiveMax = maxHeight ?? maxPanelHeightProvider?() ?? 900
 
-        let totalHeight = padding
-            + headerHeight
-            + bannerHeight
-            + modifierHeight
-            + modifierHintHeight
-            + coreHeight
-            + pagingHeight
-            + dividerAndLabels
-            + tabBarHeight
-            + tabGridHeight
-            + verticalGaps
+        switch layoutMode {
+        case .panel:
+            let width = sizePreset.panelWidth
+            let padding: CGFloat = 12 * 2
+            let headerHeight: CGFloat = 28
+            let bannerHeight: CGFloat = isAccessibilityGranted ? 0 : (sizePreset == .large ? 44 : 40) + 8
+            let modifierHeight = sizePreset.modifierHeight
+            let modifierHintHeight: CGFloat = hasActiveModifierBanner ? 24 : 0
+            let coreHeight = sizePreset.keyHeight * 2 + 6
+            let pagingHeight = sizePreset.keyHeight
+            let dividerAndLabels: CGFloat = 1 + 8 + 8
+            let tabBarHeight: CGFloat = sizePreset == .large ? 32 : 28
+            let tabGridHeight = sizePreset.keyHeight * 3 + 6 * 2
+            let verticalGaps: CGFloat = 8 + 8 + 6 + 8 + 8 + 8 + (hasActiveModifierBanner ? 4 : 0)
 
-        return NSSize(width: width, height: ceil(totalHeight))
+            let totalHeight = padding
+                + headerHeight
+                + bannerHeight
+                + modifierHeight
+                + modifierHintHeight
+                + coreHeight
+                + pagingHeight
+                + dividerAndLabels
+                + tabBarHeight
+                + tabGridHeight
+                + verticalGaps
+
+            return NSSize(width: width, height: ceil(totalHeight))
+
+        case .singleRail:
+            let total = singleRailChromeHeight(hasActiveModifierBanner: hasActiveModifierBanner) + railKeysHeight(count: 12)
+            return NSSize(width: sizePreset.railWidth, height: ceil(min(total, effectiveMax)))
+
+        case .dualRail:
+            let total = dualRightChromeHeight() + railKeysHeight(count: 12)
+            return NSSize(width: sizePreset.railWidth, height: ceil(min(total, effectiveMax)))
+        }
+    }
+
+    func preferredDualLeftSize(hasActiveModifierBanner: Bool, maxHeight: CGFloat? = nil) -> NSSize {
+        let effectiveMax = maxHeight ?? maxPanelHeightProvider?() ?? 900
+        let contentKeysHeight = railKeysHeight(count: ShortcutConfig.coreEdit.count)
+            + 9 // divider + spacing
+            + railKeysHeight(count: ShortcutConfig.quickPaging.count)
+        let total = dualLeftChromeHeight(hasActiveModifierBanner: hasActiveModifierBanner) + contentKeysHeight
+        return NSSize(width: sizePreset.railWidth, height: ceil(min(total, effectiveMax)))
     }
 }
 
 struct KeyBarView: View {
     @ObservedObject var state: KeyBarState
     @ObservedObject var modifierManager: ModifierManager
+    var role: PanelRole = .primary
+    var maxHeightOverride: CGFloat? = nil
+
+    private var effectiveMaxHeight: CGFloat {
+        maxHeightOverride ?? state.maxPanelHeightProvider?() ?? 900
+    }
 
     var body: some View {
         Group {
-            if state.isCollapsed {
+            if role == .dualLeft {
+                dualLeftRailView
+            } else if state.isCollapsed {
                 collapsedCapsule
             } else {
-                expandedPanel
+                switch state.layoutMode {
+                case .panel:
+                    expandedPanel
+                case .singleRail:
+                    singleRailView
+                case .dualRail:
+                    dualRightRailView
+                }
             }
         }
         .onChange(of: state.isAccessibilityGranted) { _, _ in
@@ -234,7 +355,7 @@ struct KeyBarView: View {
         }
     }
 
-    // MARK: - Expanded Panel
+    // MARK: - Mode 1: Expanded Panel (4-column)
     private var expandedPanel: some View {
         let preset = state.sizePreset
 
@@ -272,16 +393,311 @@ struct KeyBarView: View {
         )
     }
 
-    // MARK: - Header
+    // MARK: - Mode 2: Single Rail (1-column edge strip)
+    private var singleRailView: some View {
+        let preset = state.sizePreset
+        let isLarge = preset == .large
+        let items = ShortcutConfig.items(for: state.activeRailSection)
+        let chromeHeight = state.singleRailChromeHeight(hasActiveModifierBanner: modifierManager.hasAnyActive)
+        let keysNaturalHeight = state.railKeysHeight(count: items.count)
+        let needsScroll = chromeHeight + keysNaturalHeight > effectiveMaxHeight
+        let scrollLimit = max(120, effectiveMaxHeight - chromeHeight)
+
+        return VStack(spacing: 5) {
+            railHeader(title: "单竖条", showStatusDot: true)
+
+            LayoutModeSwitcher(current: state.layoutMode, compact: true, isLarge: isLarge) { mode in
+                state.switchLayoutMode(mode)
+            }
+
+            railControlsRow(isLarge: isLarge)
+
+            if !state.isAccessibilityGranted {
+                CompactAccessibilityButton(isLarge: isLarge) {
+                    KeySynthesizer.requestAccessibilityPrompt()
+                }
+            }
+
+            CompactModifierGrid(
+                modifierManager: modifierManager,
+                isLarge: isLarge,
+                onFeedback: { state.showFeedback($0) }
+            )
+
+            railSectionTabs(isLarge: isLarge)
+
+            if needsScroll {
+                ScrollView(.vertical, showsIndicators: false) {
+                    railKeyColumn(items: items, preset: preset)
+                }
+                .frame(height: scrollLimit)
+            } else {
+                railKeyColumn(items: items, preset: preset)
+            }
+        }
+        .padding(.horizontal, 6)
+        .padding(.vertical, 8)
+        .frame(width: preset.railWidth, alignment: .top)
+        .background(
+            RoundedRectangle(cornerRadius: DesignTokens.Radius.large, style: .continuous)
+                .fill(DesignTokens.panelSurface)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: DesignTokens.Radius.large, style: .continuous)
+                .strokeBorder(DesignTokens.borderStrong, lineWidth: 1)
+        )
+    }
+
+    // MARK: - Mode 3A: Dual Rail Left (Persistent Core)
+    private var dualLeftRailView: some View {
+        let preset = state.sizePreset
+        let isLarge = preset == .large
+        let chromeHeight = state.dualLeftChromeHeight(hasActiveModifierBanner: modifierManager.hasAnyActive)
+        let keysNaturalHeight = state.railKeysHeight(count: ShortcutConfig.coreEdit.count)
+            + 9
+            + state.railKeysHeight(count: ShortcutConfig.quickPaging.count)
+        let needsScroll = chromeHeight + keysNaturalHeight > effectiveMaxHeight
+        let scrollLimit = max(120, effectiveMaxHeight - chromeHeight)
+
+        let dualLeftKeys = VStack(spacing: preset.railSpacing) {
+            ForEach(ShortcutConfig.coreEdit) { item in
+                KeyButtonView(item: item, preset: preset, isRail: true) {
+                    state.trigger(item, modifierManager: modifierManager)
+                }
+            }
+
+            Rectangle()
+                .fill(DesignTokens.borderSubtle)
+                .frame(height: 1)
+                .padding(.vertical, 2)
+
+            ForEach(ShortcutConfig.quickPaging) { item in
+                KeyButtonView(item: item, preset: preset, isRail: true) {
+                    state.trigger(item, modifierManager: modifierManager)
+                }
+            }
+        }
+
+        return VStack(spacing: 5) {
+            railHeader(title: "左·基础", showStatusDot: true)
+
+            LayoutModeSwitcher(current: state.layoutMode, compact: true, isLarge: isLarge) { mode in
+                state.switchLayoutMode(mode)
+            }
+
+            if !state.isAccessibilityGranted {
+                CompactAccessibilityButton(isLarge: isLarge) {
+                    KeySynthesizer.requestAccessibilityPrompt()
+                }
+            }
+
+            CompactModifierGrid(
+                modifierManager: modifierManager,
+                isLarge: isLarge,
+                onFeedback: { state.showFeedback($0) }
+            )
+
+            if needsScroll {
+                ScrollView(.vertical, showsIndicators: false) {
+                    dualLeftKeys
+                }
+                .frame(height: scrollLimit)
+            } else {
+                dualLeftKeys
+            }
+        }
+        .padding(.horizontal, 6)
+        .padding(.vertical, 8)
+        .frame(width: preset.railWidth, alignment: .top)
+        .background(
+            RoundedRectangle(cornerRadius: DesignTokens.Radius.large, style: .continuous)
+                .fill(DesignTokens.panelSurface)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: DesignTokens.Radius.large, style: .continuous)
+                .strokeBorder(DesignTokens.borderStrong, lineWidth: 1)
+        )
+    }
+
+    // MARK: - Mode 3B: Dual Rail Right (Context Functions)
+    private var dualRightRailView: some View {
+        let preset = state.sizePreset
+        let isLarge = preset == .large
+        let items = ShortcutConfig.items(for: state.activeTab)
+        let chromeHeight = state.dualRightChromeHeight()
+        let keysNaturalHeight = state.railKeysHeight(count: items.count)
+        let needsScroll = chromeHeight + keysNaturalHeight > effectiveMaxHeight
+        let scrollLimit = max(120, effectiveMaxHeight - chromeHeight)
+
+        return VStack(spacing: 5) {
+            railHeader(title: "右·功能", showStatusDot: false)
+
+            railControlsRow(isLarge: isLarge)
+
+            dualRightTabBar(isLarge: isLarge)
+
+            if needsScroll {
+                ScrollView(.vertical, showsIndicators: false) {
+                    railKeyColumn(items: items, preset: preset)
+                }
+                .frame(height: scrollLimit)
+            } else {
+                railKeyColumn(items: items, preset: preset)
+            }
+        }
+        .padding(.horizontal, 6)
+        .padding(.vertical, 8)
+        .frame(width: preset.railWidth, alignment: .top)
+        .background(
+            RoundedRectangle(cornerRadius: DesignTokens.Radius.large, style: .continuous)
+                .fill(DesignTokens.panelSurface)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: DesignTokens.Radius.large, style: .continuous)
+                .strokeBorder(DesignTokens.borderStrong, lineWidth: 1)
+        )
+    }
+
+    // MARK: - Rail Shared Helpers
+    private func railHeader(title: String, showStatusDot: Bool) -> some View {
+        HStack(spacing: 4) {
+            if showStatusDot {
+                Circle()
+                    .fill(state.isAccessibilityGranted ? DesignTokens.success : DesignTokens.warning)
+                    .frame(width: 6, height: 6)
+            }
+
+            if let feedback = state.feedbackText {
+                Text(feedback)
+                    .font(.system(size: state.sizePreset == .large ? 10 : 9, weight: .medium, design: .monospaced))
+                    .foregroundColor(DesignTokens.accent)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.75)
+                    .padding(.horizontal, 4)
+                    .padding(.vertical, 1)
+                    .background(
+                        RoundedRectangle(cornerRadius: DesignTokens.Radius.small, style: .continuous)
+                            .fill(DesignTokens.accentSoft)
+                    )
+                    .transition(.opacity)
+            } else {
+                Text(title)
+                    .font(.system(size: state.sizePreset == .large ? 11 : 10, weight: .semibold))
+                    .foregroundColor(DesignTokens.textSecondary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .frame(height: 16)
+    }
+
+    private func railControlsRow(isLarge: Bool) -> some View {
+        let height: CGFloat = isLarge ? 26 : 22
+        return HStack(spacing: 4) {
+            RailMicroButton(
+                title: isLarge ? "标" : "大",
+                symbol: nil,
+                height: height,
+                isLarge: isLarge
+            ) {
+                state.sizePreset = isLarge ? .standard : .large
+            }
+            .help(isLarge ? "切换标准尺寸" : "切换大按钮模式")
+
+            RailMicroButton(
+                title: nil,
+                symbol: "arrow.down.right.and.arrow.up.left",
+                height: height,
+                isLarge: isLarge
+            ) {
+                state.isCollapsed = true
+            }
+            .help("收起为胶囊")
+        }
+    }
+
+    private func railSectionTabs(isLarge: Bool) -> some View {
+        let columns = Array(repeating: GridItem(.flexible(), spacing: 3), count: 2)
+        let tabHeight: CGFloat = isLarge ? 26 : 22
+        return LazyVGrid(columns: columns, spacing: 3) {
+            ForEach(RailSection.allCases) { section in
+                let selected = state.activeRailSection == section
+                Text(section.rawValue)
+                    .font(.system(size: isLarge ? 11.5 : 10, weight: selected ? .semibold : .medium))
+                    .foregroundColor(selected ? DesignTokens.accent : DesignTokens.textSecondary)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: tabHeight)
+                    .background(
+                        RoundedRectangle(cornerRadius: DesignTokens.Radius.small, style: .continuous)
+                            .fill(selected ? DesignTokens.keySurface : Color.clear)
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: DesignTokens.Radius.small, style: .continuous)
+                            .strokeBorder(selected ? DesignTokens.accentBorder : Color.clear, lineWidth: 1)
+                    )
+                    .contentShape(Rectangle())
+                    .onTapGesture {
+                        state.activeRailSection = section
+                    }
+            }
+        }
+        .padding(3)
+        .background(
+            RoundedRectangle(cornerRadius: DesignTokens.Radius.medium, style: .continuous)
+                .fill(DesignTokens.groupSurface)
+        )
+    }
+
+    private func dualRightTabBar(isLarge: Bool) -> some View {
+        let tabHeight: CGFloat = isLarge ? 26 : 22
+        return HStack(spacing: 2) {
+            ForEach(ShortcutTab.allCases) { tab in
+                let selected = state.activeTab == tab
+                Text(isLarge ? tab.compactTitle : tab.shortTitle)
+                    .font(.system(size: isLarge ? 10.5 : 10, weight: selected ? .semibold : .medium))
+                    .foregroundColor(selected ? DesignTokens.accent : DesignTokens.textSecondary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: tabHeight)
+                    .background(
+                        RoundedRectangle(cornerRadius: DesignTokens.Radius.small, style: .continuous)
+                            .fill(selected ? DesignTokens.keySurface : Color.clear)
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: DesignTokens.Radius.small, style: .continuous)
+                            .strokeBorder(selected ? DesignTokens.accentBorder : Color.clear, lineWidth: 1)
+                    )
+                    .contentShape(Rectangle())
+                    .onTapGesture {
+                        state.activeTab = tab
+                    }
+            }
+        }
+        .padding(3)
+        .background(
+            RoundedRectangle(cornerRadius: DesignTokens.Radius.medium, style: .continuous)
+                .fill(DesignTokens.groupSurface)
+        )
+    }
+
+    private func railKeyColumn(items: [ShortcutItem], preset: DesignTokens.SizePreset) -> some View {
+        VStack(spacing: preset.railSpacing) {
+            ForEach(items) { item in
+                KeyButtonView(item: item, preset: preset, isRail: true) {
+                    state.trigger(item, modifierManager: modifierManager)
+                }
+            }
+        }
+    }
+
+    // MARK: - Panel Header
     private var headerBar: some View {
         HStack(spacing: 6) {
             Circle()
                 .fill(state.isAccessibilityGranted ? DesignTokens.success : DesignTokens.warning)
                 .frame(width: 7, height: 7)
-
-            Text("远控快捷键")
-                .font(.system(size: 12.5, weight: .semibold))
-                .foregroundColor(DesignTokens.textPrimary)
 
             if let feedback = state.feedbackText {
                 Text(feedback)
@@ -295,9 +711,18 @@ struct KeyBarView: View {
                     )
                     .lineLimit(1)
                     .transition(.opacity)
+            } else {
+                Text("远控快捷键")
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundColor(DesignTokens.textPrimary)
+                    .lineLimit(1)
             }
 
             Spacer(minLength: 4)
+
+            LayoutModeSwitcher(current: state.layoutMode, compact: false, isLarge: state.sizePreset == .large) { mode in
+                state.switchLayoutMode(mode)
+            }
 
             HeaderIconButton(
                 title: state.sizePreset == .large ? "标准" : "大按钮",
@@ -357,7 +782,7 @@ struct KeyBarView: View {
         )
     }
 
-    // MARK: - Sticky Modifiers
+    // MARK: - Sticky Modifiers (Panel)
     private func modifierSection(preset: DesignTokens.SizePreset) -> some View {
         VStack(spacing: 4) {
             HStack(spacing: 6) {
@@ -409,7 +834,7 @@ struct KeyBarView: View {
         }
     }
 
-    // MARK: - Tabs
+    // MARK: - Tabs (Panel)
     private func tabBar(preset: DesignTokens.SizePreset) -> some View {
         HStack(spacing: 4) {
             ForEach(ShortcutTab.allCases) { tab in
@@ -440,7 +865,7 @@ struct KeyBarView: View {
         )
     }
 
-    // MARK: - 4-column Key Grid
+    // MARK: - 4-column Key Grid (Panel)
     private func gridSection(items: [ShortcutItem], preset: DesignTokens.SizePreset) -> some View {
         let columns = Array(repeating: GridItem(.flexible(), spacing: 6), count: 4)
         return LazyVGrid(columns: columns, spacing: 6) {
@@ -450,6 +875,232 @@ struct KeyBarView: View {
                 }
             }
         }
+    }
+}
+
+// MARK: - Reusable Controls
+
+private struct LayoutModeSwitcher: View {
+    let current: DesignTokens.LayoutMode
+    let compact: Bool
+    let isLarge: Bool
+    let onSelect: (DesignTokens.LayoutMode) -> Void
+
+    var body: some View {
+        let innerHeight: CGFloat = compact ? (isLarge ? 20 : 16) : 18
+        let buttonWidth: CGFloat? = compact ? nil : 22
+        let iconSize: CGFloat = compact ? (isLarge ? 11 : 9.5) : 10.5
+
+        HStack(spacing: 2) {
+            ForEach(DesignTokens.LayoutMode.allCases) { mode in
+                let selected = current == mode
+                Image(systemName: mode.symbol)
+                    .font(.system(size: iconSize, weight: selected ? .semibold : .medium))
+                    .foregroundColor(selected ? DesignTokens.accent : DesignTokens.textMuted)
+                    .frame(width: buttonWidth)
+                    .frame(maxWidth: compact ? .infinity : nil)
+                    .frame(height: innerHeight)
+                    .background(
+                        RoundedRectangle(cornerRadius: DesignTokens.Radius.small, style: .continuous)
+                            .fill(selected ? DesignTokens.keySurface : Color.clear)
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: DesignTokens.Radius.small, style: .continuous)
+                            .strokeBorder(selected ? DesignTokens.accentBorder : Color.clear, lineWidth: 1)
+                    )
+                    .contentShape(Rectangle())
+                    .help(mode.menuTitle)
+                    .onTapGesture {
+                        onSelect(mode)
+                    }
+            }
+        }
+        .padding(3)
+        .background(
+            RoundedRectangle(cornerRadius: DesignTokens.Radius.small, style: .continuous)
+                .fill(DesignTokens.groupSurface)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: DesignTokens.Radius.small, style: .continuous)
+                .strokeBorder(DesignTokens.borderSubtle, lineWidth: 1)
+        )
+    }
+}
+
+private struct RailMicroButton: View {
+    let title: String?
+    let symbol: String?
+    let height: CGFloat
+    let isLarge: Bool
+    let action: () -> Void
+
+    @State private var isHovered = false
+
+    var body: some View {
+        Group {
+            if let symbol {
+                Image(systemName: symbol)
+                    .font(.system(size: isLarge ? 11 : 9.5, weight: .semibold))
+            } else if let title {
+                Text(title)
+                    .font(.system(size: isLarge ? 11.5 : 10, weight: .medium))
+            }
+        }
+        .foregroundColor(DesignTokens.textSecondary)
+        .frame(maxWidth: .infinity)
+        .frame(height: height)
+        .background(
+            RoundedRectangle(cornerRadius: DesignTokens.Radius.small, style: .continuous)
+                .fill(isHovered ? DesignTokens.keyHover : DesignTokens.groupSurface)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: DesignTokens.Radius.small, style: .continuous)
+                .strokeBorder(DesignTokens.borderSubtle, lineWidth: 1)
+        )
+        .contentShape(Rectangle())
+        .onHover { isHovered = $0 }
+        .onTapGesture { action() }
+    }
+}
+
+private struct CompactAccessibilityButton: View {
+    let isLarge: Bool
+    let action: () -> Void
+
+    var body: some View {
+        HStack(spacing: 3) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .font(.system(size: isLarge ? 10.5 : 9))
+            Text("开权限")
+                .font(.system(size: isLarge ? 11 : 9.5, weight: .semibold))
+                .lineLimit(1)
+        }
+        .foregroundColor(DesignTokens.warning)
+        .frame(maxWidth: .infinity)
+        .frame(height: isLarge ? 28 : 24)
+        .background(
+            RoundedRectangle(cornerRadius: DesignTokens.Radius.small, style: .continuous)
+                .fill(DesignTokens.warningSoft)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: DesignTokens.Radius.small, style: .continuous)
+                .strokeBorder(DesignTokens.warning.opacity(0.45), lineWidth: 1)
+        )
+        .contentShape(Rectangle())
+        .help("开启辅助功能权限")
+        .onTapGesture { action() }
+    }
+}
+
+private struct CompactModifierGrid: View {
+    @ObservedObject var modifierManager: ModifierManager
+    let isLarge: Bool
+    let onFeedback: (String) -> Void
+
+    var body: some View {
+        let columns = Array(repeating: GridItem(.flexible(), spacing: 4), count: 2)
+        let modHeight: CGFloat = isLarge ? 34 : 26
+
+        VStack(spacing: 4) {
+            LazyVGrid(columns: columns, spacing: 4) {
+                ForEach(StickyModifier.allCases) { mod in
+                    CompactModifierCell(
+                        modifier: mod,
+                        state: modifierManager.state(for: mod),
+                        height: modHeight,
+                        isLarge: isLarge
+                    ) {
+                        modifierManager.toggle(mod)
+                        let newState = modifierManager.state(for: mod)
+                        switch newState {
+                        case .armed: onFeedback("\(mod.symbol) 单次")
+                        case .locked: onFeedback("\(mod.symbol) 已锁")
+                        case .off: onFeedback("\(mod.symbol) 已松")
+                        }
+                    }
+                }
+            }
+
+            if modifierManager.hasAnyActive {
+                Text("清除")
+                    .font(.system(size: isLarge ? 10.5 : 9.5, weight: .semibold))
+                    .foregroundColor(DesignTokens.danger)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: isLarge ? 20 : 18)
+                    .background(
+                        RoundedRectangle(cornerRadius: DesignTokens.Radius.small, style: .continuous)
+                            .fill(DesignTokens.danger.opacity(0.12))
+                    )
+                    .contentShape(Rectangle())
+                    .onTapGesture {
+                        modifierManager.releaseAll()
+                        onFeedback("已清除")
+                    }
+            }
+        }
+    }
+}
+
+private struct CompactModifierCell: View {
+    let modifier: StickyModifier
+    let state: ModifierState
+    let height: CGFloat
+    let isLarge: Bool
+    let action: () -> Void
+
+    @State private var isHovered = false
+
+    var body: some View {
+        let bg: Color = {
+            switch state {
+            case .off: return isHovered ? DesignTokens.keyHover : DesignTokens.groupSurface
+            case .armed: return DesignTokens.accentSoft
+            case .locked: return DesignTokens.warning
+            }
+        }()
+
+        let fg: Color = {
+            switch state {
+            case .off: return DesignTokens.textSecondary
+            case .armed: return DesignTokens.accent
+            case .locked: return DesignTokens.warningForeground
+            }
+        }()
+
+        let border: Color = {
+            switch state {
+            case .off: return DesignTokens.borderSubtle
+            case .armed: return DesignTokens.accentBorder
+            case .locked: return DesignTokens.warning
+            }
+        }()
+
+        HStack(spacing: 2) {
+            Text(modifier.symbol)
+                .font(.system(size: isLarge ? 13 : 11.5, weight: .semibold))
+            if state == .locked {
+                Image(systemName: "lock.fill")
+                    .font(.system(size: isLarge ? 8 : 7, weight: .bold))
+            } else if state == .armed {
+                Circle()
+                    .fill(DesignTokens.accent)
+                    .frame(width: 4, height: 4)
+            }
+        }
+        .foregroundColor(fg)
+        .frame(maxWidth: .infinity)
+        .frame(height: height)
+        .background(
+            RoundedRectangle(cornerRadius: DesignTokens.Radius.small, style: .continuous)
+                .fill(bg)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: DesignTokens.Radius.small, style: .continuous)
+                .strokeBorder(border, lineWidth: 1)
+        )
+        .contentShape(Rectangle())
+        .onHover { isHovered = $0 }
+        .onTapGesture { action() }
     }
 }
 
@@ -466,6 +1117,7 @@ private struct HeaderIconButton: View {
                 .font(.system(size: 10, weight: .semibold))
             Text(title)
                 .font(.system(size: 10.5, weight: .medium))
+                .lineLimit(1)
         }
         .foregroundColor(DesignTokens.textSecondary)
         .padding(.horizontal, 7)
@@ -506,7 +1158,7 @@ private struct ModifierButtonView: View {
             switch state {
             case .off: return DesignTokens.textSecondary
             case .armed: return DesignTokens.accent
-            case .locked: return .white
+            case .locked: return DesignTokens.warningForeground
             }
         }()
 
@@ -552,6 +1204,7 @@ private struct ModifierButtonView: View {
 private struct KeyButtonView: View {
     let item: ShortcutItem
     let preset: DesignTokens.SizePreset
+    var isRail: Bool = false
     let action: () -> Void
 
     @State private var isPressed = false
@@ -560,42 +1213,49 @@ private struct KeyButtonView: View {
     @State private var repeatTimer: Timer?
 
     var body: some View {
-        VStack(spacing: 1) {
+        let labelFont = isRail ? preset.railLabelFont : preset.labelFont
+        let hintFont = isRail ? preset.railHintFont : preset.hintFont
+        let iconSize: CGFloat = isRail ? preset.railIconSize : (preset == .large ? 12 : 10.5)
+        let buttonHeight = isRail ? preset.railKeyHeight : preset.keyHeight
+        let hPadding: CGFloat = isRail ? 2 : 3
+        let minScale: CGFloat = isRail ? 0.72 : 0.85
+
+        VStack(spacing: isRail ? 0.5 : 1) {
             if let symbol = item.symbol {
-                HStack(spacing: 3) {
+                HStack(spacing: isRail ? 2 : 3) {
                     Image(systemName: symbol)
-                        .font(.system(size: preset == .large ? 12 : 10.5, weight: .semibold))
+                        .font(.system(size: iconSize, weight: .semibold))
                     Text(item.title)
-                        .font(preset.labelFont)
+                        .font(labelFont)
                         .lineLimit(1)
-                        .minimumScaleFactor(0.85)
+                        .minimumScaleFactor(minScale)
                 }
                 .foregroundColor(DesignTokens.textPrimary)
             } else {
                 Text(item.title)
-                    .font(preset.labelFont)
+                    .font(labelFont)
                     .foregroundColor(DesignTokens.textPrimary)
                     .lineLimit(1)
-                    .minimumScaleFactor(0.85)
+                    .minimumScaleFactor(minScale)
             }
 
             if !item.hint.isEmpty {
                 Text(item.hint)
-                    .font(preset.hintFont)
+                    .font(hintFont)
                     .foregroundColor(DesignTokens.textMuted)
                     .lineLimit(1)
-                    .minimumScaleFactor(0.8)
+                    .minimumScaleFactor(isRail ? 0.72 : 0.8)
             }
         }
-        .padding(.horizontal, 3)
+        .padding(.horizontal, hPadding)
         .frame(maxWidth: .infinity)
-        .frame(height: preset.keyHeight)
+        .frame(height: buttonHeight)
         .background(
-            RoundedRectangle(cornerRadius: DesignTokens.Radius.medium, style: .continuous)
+            RoundedRectangle(cornerRadius: isRail ? DesignTokens.Radius.small : DesignTokens.Radius.medium, style: .continuous)
                 .fill(isPressed ? DesignTokens.keyPressed : (isHovered ? DesignTokens.keyHover : DesignTokens.keySurface))
         )
         .overlay(
-            RoundedRectangle(cornerRadius: DesignTokens.Radius.medium, style: .continuous)
+            RoundedRectangle(cornerRadius: isRail ? DesignTokens.Radius.small : DesignTokens.Radius.medium, style: .continuous)
                 .strokeBorder(isPressed ? DesignTokens.accentBorder : DesignTokens.borderSubtle, lineWidth: 1)
         )
         .scaleEffect(isPressed ? 0.97 : 1.0)

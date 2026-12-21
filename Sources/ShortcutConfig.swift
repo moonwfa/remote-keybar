@@ -8,6 +8,31 @@ enum ShortcutTab: String, CaseIterable, Identifiable {
     case nav = "导航与单键"
 
     var id: String { rawValue }
+
+    var shortTitle: String {
+        switch self {
+        case .ai: return "AI"
+        case .window: return "窗"
+        case .nav: return "键"
+        }
+    }
+
+    var compactTitle: String {
+        switch self {
+        case .ai: return "AI"
+        case .window: return "窗口"
+        case .nav: return "导航"
+        }
+    }
+}
+
+enum RailSection: String, CaseIterable, Identifiable {
+    case core = "常用"
+    case ai = "AI"
+    case window = "窗口"
+    case nav = "导航"
+
+    var id: String { rawValue }
 }
 
 enum ShortcutAction {
@@ -68,6 +93,19 @@ enum ShortcutConfig {
 
     static func items(for tab: ShortcutTab) -> [ShortcutItem] {
         switch tab {
+        case .ai:
+            return aiItems
+        case .window:
+            return windowItems
+        case .nav:
+            return navItems
+        }
+    }
+
+    static func items(for section: RailSection) -> [ShortcutItem] {
+        switch section {
+        case .core:
+            return coreEdit + quickPaging
         case .ai:
             return aiItems
         case .window:
