@@ -19,9 +19,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var modeItems: [DesignTokens.LayoutMode: NSMenuItem] = [:]
     private var dockLeftItem: NSMenuItem!
     private var dockRightItem: NSMenuItem!
+    private var autoEdgeSnapItem: NSMenuItem!
     private var permissionItem: NSMenuItem!
     private var permissionTimer: Timer?
     private var sleepObserver: NSObjectProtocol?
+    private var screenObserver: NSObjectProtocol?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
@@ -34,6 +36,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         state.onOpacityChange = { [weak self] opacity in
             self?.applyOpacityToPanels(opacity)
+            self?.refreshMenuState()
+        }
+        state.onAutoEdgeSnapChange = { [weak self] enabled in
+            self?.primaryPanel?.autoEdgeSnapEnabled = enabled
+            self?.secondaryPanel?.autoEdgeSnapEnabled = enabled
             self?.refreshMenuState()
         }
         state.panelFramesProvider = { [weak self] in
@@ -60,9 +67,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         let primaryView = KeyBarView(state: state, modifierManager: modifierManager, role: .primary)
         primaryPanel = NonActivatingPanel(rootView: primaryView)
+        primaryPanel.autoEdgeSnapEnabled = state.autoEdgeSnap
+        primaryPanel.onSnapFeedback = { [weak self] text in
+            self?.state.showFeedback(text)
+        }
 
         let secondaryView = KeyBarView(state: state, modifierManager: modifierManager, role: .dualLeft)
         secondaryPanel = NonActivatingPanel(rootView: secondaryView)
+        secondaryPanel.autoEdgeSnapEnabled = state.autoEdgeSnap
+        secondaryPanel.onSnapFeedback = { [weak self] text in
+            self?.state.showFeedback(text)
+        }
 
         syncPanels(modeChanged: true)
         applyOpacityToPanels(state.panelOpacity)
@@ -79,12 +94,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 self?.modifierManager.releaseAll()
             }
         }
+
+        screenObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.didChangeScreenParametersNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.primaryPanel?.ensureOnScreen()
+                self?.secondaryPanel?.ensureOnScreen()
+            }
+        }
     }
 
     func applicationWillTerminate(_ notification: Notification) {
         permissionTimer?.invalidate()
         if let sleepObserver {
             NSWorkspace.shared.notificationCenter.removeObserver(sleepObserver)
+        }
+        if let screenObserver {
+            NotificationCenter.default.removeObserver(screenObserver)
         }
         modifierManager.releaseAll()
     }
@@ -100,9 +129,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func storageConfigForPrimary() -> (key: String?, anchor: PanelAnchor, defaultPlacement: DefaultPlacement) {
-        if state.isCollapsed {
-            return (nil, .topRight, .bottomRight)
-        }
         switch state.layoutMode {
         case .panel:
             return (NonActivatingPanel.panelStorageKey, .topRight, .bottomRight)
@@ -143,7 +169,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func syncPanels(modeChanged: Bool) {
         let config = storageConfigForPrimary()
-        primaryPanel.configureStorage(key: config.key, anchor: config.anchor)
+        if modeChanged {
+            primaryPanel.configureStorage(key: config.key, anchor: config.anchor)
+        }
 
         let primarySize = state.preferredPrimarySize(
             hasActiveModifierBanner: modifierManager.hasAnyActive,
@@ -156,12 +184,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
 
         if !state.isCollapsed && state.layoutMode == .dualRail {
-            secondaryPanel.configureStorage(key: NonActivatingPanel.dualLeftStorageKey, anchor: .topLeft)
+            let shouldRestoreSecondary = modeChanged || !secondaryPanel.isVisible
+            if shouldRestoreSecondary {
+                secondaryPanel.configureStorage(key: NonActivatingPanel.dualLeftStorageKey, anchor: .topLeft)
+            }
             let secondarySize = state.preferredDualLeftSize(
                 hasActiveModifierBanner: modifierManager.hasAnyActive,
                 maxHeight: secondaryPanel.maxAvailableHeight()
             )
-            if modeChanged || !secondaryPanel.isVisible {
+            if shouldRestoreSecondary {
                 secondaryPanel.restorePosition(for: secondarySize, defaultPlacement: .leftEdgeCentered)
             } else {
                 secondaryPanel.resizeKeepingAnchor(to: secondarySize)
@@ -252,6 +283,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         dockRightItem.target = self
         menu.addItem(dockRightItem)
 
+        autoEdgeSnapItem = NSMenuItem(title: "自动边缘吸附", action: #selector(toggleAutoEdgeSnap), keyEquivalent: "")
+        autoEdgeSnapItem.target = self
+        menu.addItem(autoEdgeSnapItem)
+
         let resetPosItem = NSMenuItem(title: "重置当前形态位置", action: #selector(resetPanelPosition), keyEquivalent: "")
         resetPosItem.target = self
         menu.addItem(resetPosItem)
@@ -292,6 +327,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let isSingleRail = state.layoutMode == .singleRail && !state.isCollapsed
         dockLeftItem?.isEnabled = isSingleRail
         dockRightItem?.isEnabled = isSingleRail
+        autoEdgeSnapItem?.state = state.autoEdgeSnap ? .on : .off
 
         if state.isAccessibilityGranted {
             permissionItem?.title = "辅助功能权限：已授权"
@@ -385,6 +421,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         primaryPanel.resetPosition(for: size, placement: .rightEdgeCentered)
         showActivePanelsIfNotHidden()
         state.showFeedback("已靠右贴边")
+    }
+
+    @objc private func toggleAutoEdgeSnap() {
+        state.autoEdgeSnap.toggle()
+        state.showFeedback(state.autoEdgeSnap ? "已开边缘吸附" : "已关边缘吸附")
     }
 
     @objc private func releaseAllModifiers() {

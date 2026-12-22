@@ -15,6 +15,7 @@ final class KeyBarState: ObservableObject {
     private static let layoutModeKey = "ui.layoutMode"
     private static let railSectionKey = "ui.railSection"
     private static let panelOpacityKey = "ui.panelOpacity"
+    private static let autoEdgeSnapKey = "ui.autoEdgeSnap"
     static let defaultOpacity: Double = DesignTokens.OpacityPreset.defaultValue
 
     @Published var isCollapsed: Bool {
@@ -65,6 +66,13 @@ final class KeyBarState: ObservableObject {
         }
     }
 
+    @Published var autoEdgeSnap: Bool {
+        didSet {
+            UserDefaults.standard.set(autoEdgeSnap, forKey: Self.autoEdgeSnapKey)
+            onAutoEdgeSnapChange?(autoEdgeSnap)
+        }
+    }
+
     @Published var showOpacityBar: Bool = false {
         didSet {
             onLayoutChange?()
@@ -74,6 +82,7 @@ final class KeyBarState: ObservableObject {
     var onLayoutChange: (() -> Void)?
     var onLayoutModeChange: (() -> Void)?
     var onOpacityChange: ((Double) -> Void)?
+    var onAutoEdgeSnapChange: ((Bool) -> Void)?
     var panelFramesProvider: (() -> [NSRect])?
     var maxPanelHeightProvider: (() -> CGFloat)?
     var onHidePanel: (() -> Void)?
@@ -112,6 +121,11 @@ final class KeyBarState: ObservableObject {
             self.panelOpacity = DesignTokens.clampedOpacity(UserDefaults.standard.double(forKey: Self.panelOpacityKey))
         } else {
             self.panelOpacity = Self.defaultOpacity
+        }
+        if UserDefaults.standard.object(forKey: Self.autoEdgeSnapKey) != nil {
+            self.autoEdgeSnap = UserDefaults.standard.bool(forKey: Self.autoEdgeSnapKey)
+        } else {
+            self.autoEdgeSnap = true
         }
     }
 
@@ -228,7 +242,7 @@ final class KeyBarState: ObservableObject {
     func singleRailChromeHeight(hasActiveModifierBanner: Bool) -> CGFloat {
         let isLarge = sizePreset == .large
         let padding: CGFloat = 16
-        let header: CGFloat = 16
+        let header: CGFloat = isLarge ? 30 : 26
         let modeSwitcher: CGFloat = isLarge ? 26 : 22
         let controls: CGFloat = isLarge ? 26 : 22
         let banner: CGFloat = isAccessibilityGranted ? 0 : (isLarge ? 28 : 24) + 5
@@ -242,7 +256,7 @@ final class KeyBarState: ObservableObject {
     func dualLeftChromeHeight(hasActiveModifierBanner: Bool) -> CGFloat {
         let isLarge = sizePreset == .large
         let padding: CGFloat = 16
-        let header: CGFloat = 16
+        let header: CGFloat = isLarge ? 30 : 26
         let modeSwitcher: CGFloat = isLarge ? 26 : 22
         let banner: CGFloat = isAccessibilityGranted ? 0 : (isLarge ? 28 : 24) + 5
         let modGrid: CGFloat = sizePreset.railModifierHeight * 2 + 4
@@ -254,7 +268,7 @@ final class KeyBarState: ObservableObject {
     func dualRightChromeHeight() -> CGFloat {
         let isLarge = sizePreset == .large
         let padding: CGFloat = 16
-        let header: CGFloat = 16
+        let header: CGFloat = isLarge ? 30 : 26
         let controls: CGFloat = isLarge ? 26 : 22
         let tabs: CGFloat = (isLarge ? 26 : 22) + 6
         let gaps: CGFloat = 5 * 3
@@ -263,7 +277,7 @@ final class KeyBarState: ObservableObject {
 
     func preferredPrimarySize(hasActiveModifierBanner: Bool, maxHeight: CGFloat? = nil) -> NSSize {
         if isCollapsed {
-            let width: CGFloat = hasActiveModifierBanner ? 168 : 126
+            let width: CGFloat = hasActiveModifierBanner ? 178 : 136
             return NSSize(width: width, height: 38)
         }
 
@@ -361,6 +375,8 @@ struct KeyBarView: View {
     // MARK: - Collapsed Capsule
     private var collapsedCapsule: some View {
         HStack(spacing: 6) {
+            DragGripDots()
+
             Circle()
                 .fill(state.isAccessibilityGranted ? DesignTokens.success : DesignTokens.warning)
                 .frame(width: 7, height: 7)
@@ -391,9 +407,12 @@ struct KeyBarView: View {
         .frame(height: 38)
         .modifier(GlassPanelModifier(cornerRadius: DesignTokens.Radius.large, opacity: state.panelOpacity))
         .contentShape(RoundedRectangle(cornerRadius: DesignTokens.Radius.large, style: .continuous))
-        .onTapGesture {
-            state.isCollapsed = false
+        .overlay {
+            WindowDragOverlay(onTap: {
+                state.isCollapsed = false
+            })
         }
+        .help("点击展开，拖动移动并自动吸附边缘")
     }
 
     // MARK: - Mode 1: Expanded Panel (4-column)
@@ -580,36 +599,49 @@ struct KeyBarView: View {
 
     // MARK: - Rail Shared Helpers
     private func railHeader(title: String, showStatusDot: Bool) -> some View {
-        HStack(spacing: 4) {
-            if showStatusDot {
-                Circle()
-                    .fill(state.isAccessibilityGranted ? DesignTokens.success : DesignTokens.warning)
-                    .frame(width: 6, height: 6)
-            }
+        let isLarge = state.sizePreset == .large
+        return VStack(spacing: 3) {
+            Capsule()
+                .fill(DesignTokens.textMuted.opacity(0.45))
+                .frame(width: isLarge ? 28 : 22, height: 3.5)
 
-            if let feedback = state.feedbackText {
-                Text(feedback)
-                    .font(.system(size: state.sizePreset == .large ? 10 : 9, weight: .medium, design: .monospaced))
-                    .foregroundColor(DesignTokens.accent)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.75)
-                    .padding(.horizontal, 4)
-                    .padding(.vertical, 1)
-                    .background(
-                        RoundedRectangle(cornerRadius: DesignTokens.Radius.small, style: .continuous)
-                            .fill(DesignTokens.accentSoft)
-                    )
-                    .transition(.opacity)
-            } else {
-                Text(title)
-                    .font(.system(size: state.sizePreset == .large ? 11 : 10, weight: .semibold))
-                    .foregroundColor(DesignTokens.textSecondary)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.85)
+            HStack(spacing: 4) {
+                if showStatusDot {
+                    Circle()
+                        .fill(state.isAccessibilityGranted ? DesignTokens.success : DesignTokens.warning)
+                        .frame(width: 6, height: 6)
+                }
+
+                if let feedback = state.feedbackText {
+                    Text(feedback)
+                        .font(.system(size: isLarge ? 10 : 9, weight: .medium, design: .monospaced))
+                        .foregroundColor(DesignTokens.accent)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.75)
+                        .padding(.horizontal, 4)
+                        .padding(.vertical, 1)
+                        .background(
+                            RoundedRectangle(cornerRadius: DesignTokens.Radius.small, style: .continuous)
+                                .fill(DesignTokens.accentSoft)
+                        )
+                        .transition(.opacity)
+                } else {
+                    Text(title)
+                        .font(.system(size: isLarge ? 11 : 10, weight: .semibold))
+                        .foregroundColor(DesignTokens.textSecondary)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.85)
+                }
             }
+            .frame(height: 14)
         }
         .frame(maxWidth: .infinity)
-        .frame(height: 16)
+        .frame(height: isLarge ? 30 : 26)
+        .contentShape(Rectangle())
+        .overlay {
+            WindowDragOverlay()
+        }
+        .help("拖动移动面板，靠近屏幕边缘自动吸附")
     }
 
     private func railControlsRow(isLarge: Bool) -> some View {
@@ -730,30 +762,40 @@ struct KeyBarView: View {
         let isLarge = state.sizePreset == .large
         let pct = Int(round(state.panelOpacity * 100))
         return HStack(spacing: 5) {
-            Circle()
-                .fill(state.isAccessibilityGranted ? DesignTokens.success : DesignTokens.warning)
-                .frame(width: 7, height: 7)
+            HStack(spacing: 5) {
+                DragGripDots()
 
-            if let feedback = state.feedbackText {
-                Text(feedback)
-                    .font(.system(size: 10.5, weight: .medium, design: .monospaced))
-                    .foregroundColor(DesignTokens.accent)
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 2)
-                    .background(
-                        RoundedRectangle(cornerRadius: DesignTokens.Radius.small, style: .continuous)
-                            .fill(DesignTokens.accentSoft)
-                    )
-                    .lineLimit(1)
-                    .transition(.opacity)
-            } else {
-                Text("远控快捷键")
-                    .font(.system(size: 12.5, weight: .semibold))
-                    .foregroundColor(DesignTokens.textPrimary)
-                    .lineLimit(1)
+                Circle()
+                    .fill(state.isAccessibilityGranted ? DesignTokens.success : DesignTokens.warning)
+                    .frame(width: 7, height: 7)
+
+                if let feedback = state.feedbackText {
+                    Text(feedback)
+                        .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+                        .foregroundColor(DesignTokens.accent)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(
+                            RoundedRectangle(cornerRadius: DesignTokens.Radius.small, style: .continuous)
+                                .fill(DesignTokens.accentSoft)
+                        )
+                        .lineLimit(1)
+                        .transition(.opacity)
+                } else {
+                    Text("远控快捷键")
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .foregroundColor(DesignTokens.textPrimary)
+                        .lineLimit(1)
+                }
+
+                Spacer(minLength: 4)
             }
-
-            Spacer(minLength: 4)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
+            .overlay {
+                WindowDragOverlay()
+            }
+            .help("拖动移动面板，靠近屏幕边缘自动吸附")
 
             LayoutModeSwitcher(current: state.layoutMode, compact: false, isLarge: isLarge) { mode in
                 state.switchLayoutMode(mode)
@@ -1426,5 +1468,23 @@ private struct KeyButtonView: View {
         repeatStartTimer = nil
         repeatTimer?.invalidate()
         repeatTimer = nil
+    }
+}
+
+private struct DragGripDots: View {
+    var body: some View {
+        VStack(spacing: 2.5) {
+            ForEach(0..<3, id: \.self) { _ in
+                HStack(spacing: 2.5) {
+                    Circle()
+                        .fill(DesignTokens.textMuted.opacity(0.55))
+                        .frame(width: 2, height: 2)
+                    Circle()
+                        .fill(DesignTokens.textMuted.opacity(0.55))
+                        .frame(width: 2, height: 2)
+                }
+            }
+        }
+        .accessibilityHidden(true)
     }
 }

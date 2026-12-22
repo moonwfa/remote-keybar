@@ -165,8 +165,116 @@ private func runPreviewRender(outputDir: String) {
     )
 }
 
+@MainActor
+private func runSnapSelfTests() -> Bool {
+    let visible = NSRect(x: 0, y: 0, width: 1920, height: 1080)
+    var failures: [String] = []
+
+    func check(_ name: String, _ condition: Bool, _ detail: String = "") {
+        if !condition {
+            failures.append("FAIL [\(name)]: \(detail)")
+        }
+    }
+
+    // 1. Left edge snap
+    let left = NonActivatingPanel.computeSnappedFrame(
+        desired: NSRect(x: 30, y: 300, width: 76, height: 400),
+        visible: visible,
+        autoEdgeSnap: true
+    )
+    check("left-x", left.frame.origin.x == 8, "got \(left.frame.origin.x)")
+    check("left-y", left.frame.origin.y == 300, "got \(left.frame.origin.y)")
+    check("left-anchor", left.anchor == .topLeft, "got \(left.anchor)")
+    check("left-didSnap", left.didSnap, "expected true")
+    check("left-label", left.feedbackText == "靠左吸附", "got \(String(describing: left.feedbackText))")
+
+    // 2. Right edge snap
+    let right = NonActivatingPanel.computeSnappedFrame(
+        desired: NSRect(x: 1800, y: 300, width: 76, height: 400),
+        visible: visible,
+        autoEdgeSnap: true
+    )
+    check("right-x", right.frame.origin.x == 1836, "got \(right.frame.origin.x)")
+    check("right-anchor", right.anchor == .topRight, "got \(right.anchor)")
+    check("right-didSnap", right.didSnap, "expected true")
+    check("right-label", right.feedbackText == "靠右吸附", "got \(String(describing: right.feedbackText))")
+
+    // 3. Top edge snap
+    let top = NonActivatingPanel.computeSnappedFrame(
+        desired: NSRect(x: 800, y: 650, width: 336, height: 400),
+        visible: visible,
+        autoEdgeSnap: true
+    )
+    check("top-y", top.frame.origin.y == 672, "got \(top.frame.origin.y)")
+    check("top-didSnap", top.didSnap, "expected true")
+    check("top-label", top.feedbackText == "靠顶吸附", "got \(String(describing: top.feedbackText))")
+
+    // 4. Bottom edge snap
+    let bottom = NonActivatingPanel.computeSnappedFrame(
+        desired: NSRect(x: 800, y: 30, width: 336, height: 400),
+        visible: visible,
+        autoEdgeSnap: true
+    )
+    check("bottom-y", bottom.frame.origin.y == 8, "got \(bottom.frame.origin.y)")
+    check("bottom-didSnap", bottom.didSnap, "expected true")
+    check("bottom-label", bottom.feedbackText == "靠底吸附", "got \(String(describing: bottom.feedbackText))")
+
+    // 5. Top-left corner snap
+    let corner = NonActivatingPanel.computeSnappedFrame(
+        desired: NSRect(x: 30, y: 650, width: 76, height: 400),
+        visible: visible,
+        autoEdgeSnap: true
+    )
+    check("corner-x", corner.frame.origin.x == 8, "got \(corner.frame.origin.x)")
+    check("corner-y", corner.frame.origin.y == 672, "got \(corner.frame.origin.y)")
+    check("corner-anchor", corner.anchor == .topLeft, "got \(corner.anchor)")
+    check("corner-didSnap", corner.didSnap, "expected true")
+    check("corner-label", corner.feedbackText == "贴角吸附", "got \(String(describing: corner.feedbackText))")
+
+    // 6. Center drop (no snap)
+    let center = NonActivatingPanel.computeSnappedFrame(
+        desired: NSRect(x: 800, y: 400, width: 336, height: 400),
+        visible: visible,
+        autoEdgeSnap: true
+    )
+    check("center-x", center.frame.origin.x == 800, "got \(center.frame.origin.x)")
+    check("center-y", center.frame.origin.y == 400, "got \(center.frame.origin.y)")
+    check("center-didSnap", !center.didSnap, "expected false")
+    check("center-label", center.feedbackText == nil, "got \(String(describing: center.feedbackText))")
+
+    // 7. Disabled snap near left edge
+    let disabled = NonActivatingPanel.computeSnappedFrame(
+        desired: NSRect(x: 30, y: 300, width: 76, height: 400),
+        visible: visible,
+        autoEdgeSnap: false
+    )
+    check("disabled-x", disabled.frame.origin.x == 30, "got \(disabled.frame.origin.x)")
+    check("disabled-didSnap", !disabled.didSnap, "expected false")
+
+    // 8. Out-of-bounds clamp
+    let clamped = NonActivatingPanel.computeSnappedFrame(
+        desired: NSRect(x: -200, y: 2000, width: 76, height: 400),
+        visible: visible,
+        autoEdgeSnap: true
+    )
+    check("clamped-x", clamped.frame.origin.x == 8, "got \(clamped.frame.origin.x)")
+    check("clamped-y", clamped.frame.origin.y == 672, "got \(clamped.frame.origin.y)")
+
+    if failures.isEmpty {
+        print("ALL SNAP TESTS PASSED")
+        return true
+    }
+    for msg in failures {
+        fputs("\(msg)\n", stderr)
+    }
+    return false
+}
+
 MainActor.assumeIsolated {
     let args = CommandLine.arguments
+    if args.contains("--test-snap") {
+        exit(runSnapSelfTests() ? 0 : 1)
+    }
     if let idx = args.firstIndex(of: "--render-previews"), idx + 1 < args.count {
         runPreviewRender(outputDir: args[idx + 1])
         exit(0)
