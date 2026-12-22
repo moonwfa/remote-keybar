@@ -12,10 +12,21 @@ private func renderPreview<V: View>(
     let appearance = NSAppearance(named: appearanceName)!
 
     appearance.performAsCurrentDrawingAppearance {
+        let wallpaper = LinearGradient(
+            colors: dark
+                ? [Color(red: 0.14, green: 0.22, blue: 0.36), Color(red: 0.09, green: 0.12, blue: 0.20), Color(red: 0.20, green: 0.16, blue: 0.28)]
+                : [Color(red: 0.72, green: 0.83, blue: 0.96), Color(red: 0.88, green: 0.91, blue: 0.96), Color(red: 0.95, green: 0.88, blue: 0.85)],
+            startPoint: .topLeading,
+            endPoint: .bottomTrailing
+        )
         let renderer = ImageRenderer(
-            content: view
-                .environment(\.colorScheme, scheme)
-                .padding(12)
+            content: ZStack {
+                wallpaper
+                view
+                    .environment(\.colorScheme, scheme)
+                    .environment(\.isPreviewRender, true)
+                    .padding(16)
+            }
         )
         renderer.scale = 2.0
         guard let cgImage = renderer.cgImage else {
@@ -43,7 +54,7 @@ private func runPreviewRender(outputDir: String) {
 
     // Use a temporary helper to configure state cleanly without touching user defaults unexpectedly
     let defaults = UserDefaults.standard
-    let backupKeys = ["ui.collapsed", "ui.sizePreset", "ui.layoutMode", "ui.activeTab", "ui.railSection"]
+    let backupKeys = ["ui.collapsed", "ui.sizePreset", "ui.layoutMode", "ui.activeTab", "ui.railSection", "ui.panelOpacity"]
     var backup: [String: Any?] = [:]
     for key in backupKeys {
         backup[key] = defaults.object(forKey: key)
@@ -68,6 +79,8 @@ private func runPreviewRender(outputDir: String) {
         armCommand: Bool = false,
         lockShift: Bool = false,
         feedback: String? = nil,
+        opacity: Double = DesignTokens.OpacityPreset.defaultValue,
+        showOpacityBar: Bool = false,
         role: PanelRole = .primary
     ) -> KeyBarView {
         let state = KeyBarState()
@@ -78,6 +91,8 @@ private func runPreviewRender(outputDir: String) {
         state.activeTab = tab
         state.activeRailSection = railSection
         state.feedbackText = feedback
+        state.panelOpacity = opacity
+        state.showOpacityBar = showOpacityBar
         let mod = ModifierManager()
         if armCommand {
             mod.setVisualStateForPreview(.armed, for: .command)
@@ -92,6 +107,11 @@ private func runPreviewRender(outputDir: String) {
         makeScene(mode: .panel, preset: .standard, granted: true, tab: .ai, armCommand: true, feedback: "已截屏贴图"),
         dark: true,
         to: dirURL.appendingPathComponent("panel-dark.png")
+    )
+    renderPreview(
+        makeScene(mode: .panel, preset: .standard, granted: true, tab: .ai, opacity: 0.55, showOpacityBar: true),
+        dark: true,
+        to: dirURL.appendingPathComponent("panel-opacity-dark.png")
     )
     renderPreview(
         makeScene(mode: .panel, preset: .large, granted: true, tab: .ai),

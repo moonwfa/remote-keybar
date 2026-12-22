@@ -157,6 +157,12 @@ final class NonActivatingPanel: NSPanel {
         return max(320, visible.height - 20)
     }
 
+    func applyPanelOpacity(_ opacity: Double) {
+        let clamped = DesignTokens.clampedOpacity(opacity)
+        alphaValue = CGFloat(clamped)
+        invalidateShadow()
+    }
+
     private func originForAnchor(anchorX: CGFloat, anchorY: CGFloat, size: NSSize) -> NSPoint {
         switch anchor {
         case .topRight:
@@ -173,6 +179,7 @@ final class NonActivatingPanel: NSPanel {
         suppressOriginSave = true
         setFrame(NSRect(x: clampedX, y: clampedY, width: desired.width, height: desired.height), display: true)
         suppressOriginSave = false
+        invalidateShadow()
     }
 
     private func targetScreenVisibleFrame(for rect: NSRect) -> NSRect {

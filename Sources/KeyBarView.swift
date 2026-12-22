@@ -14,6 +14,8 @@ final class KeyBarState: ObservableObject {
     private static let activeTabKey = "ui.activeTab"
     private static let layoutModeKey = "ui.layoutMode"
     private static let railSectionKey = "ui.railSection"
+    private static let panelOpacityKey = "ui.panelOpacity"
+    static let defaultOpacity: Double = DesignTokens.OpacityPreset.defaultValue
 
     @Published var isCollapsed: Bool {
         didSet {
@@ -51,8 +53,27 @@ final class KeyBarState: ObservableObject {
     @Published var isAccessibilityGranted: Bool = KeySynthesizer.isAccessibilityGranted()
     @Published var feedbackText: String?
 
+    @Published var panelOpacity: Double {
+        didSet {
+            let clamped = DesignTokens.clampedOpacity(panelOpacity)
+            if abs(clamped - panelOpacity) > 0.0001 {
+                panelOpacity = clamped
+                return
+            }
+            UserDefaults.standard.set(clamped, forKey: Self.panelOpacityKey)
+            onOpacityChange?(clamped)
+        }
+    }
+
+    @Published var showOpacityBar: Bool = false {
+        didSet {
+            onLayoutChange?()
+        }
+    }
+
     var onLayoutChange: (() -> Void)?
     var onLayoutModeChange: (() -> Void)?
+    var onOpacityChange: ((Double) -> Void)?
     var panelFramesProvider: (() -> [NSRect])?
     var maxPanelHeightProvider: (() -> CGFloat)?
     var onHidePanel: (() -> Void)?
@@ -86,6 +107,28 @@ final class KeyBarState: ObservableObject {
             self.activeRailSection = section
         } else {
             self.activeRailSection = .core
+        }
+        if UserDefaults.standard.object(forKey: Self.panelOpacityKey) != nil {
+            self.panelOpacity = DesignTokens.clampedOpacity(UserDefaults.standard.double(forKey: Self.panelOpacityKey))
+        } else {
+            self.panelOpacity = Self.defaultOpacity
+        }
+    }
+
+    func setOpacity(_ value: Double, showToast: Bool = false) {
+        let clamped = DesignTokens.clampedOpacity((value * 100).rounded() / 100)
+        panelOpacity = clamped
+        if showToast {
+            showFeedback("透明 \(Int(round(clamped * 100)))%")
+        }
+    }
+
+    func cycleOpacityPreset() {
+        let presets = DesignTokens.OpacityPreset.cyclePresets
+        if let next = presets.first(where: { $0 > panelOpacity + 0.03 }) {
+            setOpacity(next, showToast: true)
+        } else {
+            setOpacity(presets[0], showToast: true)
         }
     }
 
@@ -231,6 +274,7 @@ final class KeyBarState: ObservableObject {
             let width = sizePreset.panelWidth
             let padding: CGFloat = 12 * 2
             let headerHeight: CGFloat = 28
+            let opacityBarHeight: CGFloat = showOpacityBar ? 34 : 0
             let bannerHeight: CGFloat = isAccessibilityGranted ? 0 : (sizePreset == .large ? 44 : 40) + 8
             let modifierHeight = sizePreset.modifierHeight
             let modifierHintHeight: CGFloat = hasActiveModifierBanner ? 24 : 0
@@ -239,10 +283,11 @@ final class KeyBarState: ObservableObject {
             let dividerAndLabels: CGFloat = 1 + 8 + 8
             let tabBarHeight: CGFloat = sizePreset == .large ? 32 : 28
             let tabGridHeight = sizePreset.keyHeight * 3 + 6 * 2
-            let verticalGaps: CGFloat = 8 + 8 + 6 + 8 + 8 + 8 + (hasActiveModifierBanner ? 4 : 0)
+            let verticalGaps: CGFloat = 8 + 8 + 6 + 8 + 8 + 8 + (showOpacityBar ? 8 : 0) + (hasActiveModifierBanner ? 4 : 0)
 
             let totalHeight = padding
                 + headerHeight
+                + opacityBarHeight
                 + bannerHeight
                 + modifierHeight
                 + modifierHintHeight
@@ -285,6 +330,8 @@ struct KeyBarView: View {
         maxHeightOverride ?? state.maxPanelHeightProvider?() ?? 900
     }
 
+    @Environment(\.glassOpacity) private var ignoredGlassOpacity
+
     var body: some View {
         Group {
             if role == .dualLeft {
@@ -302,6 +349,7 @@ struct KeyBarView: View {
                 }
             }
         }
+        .environment(\.glassOpacity, state.panelOpacity)
         .onChange(of: state.isAccessibilityGranted) { _, _ in
             state.onLayoutChange?()
         }
@@ -341,14 +389,7 @@ struct KeyBarView: View {
         }
         .padding(.horizontal, 12)
         .frame(height: 38)
-        .background(
-            RoundedRectangle(cornerRadius: DesignTokens.Radius.large, style: .continuous)
-                .fill(DesignTokens.panelSurface)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: DesignTokens.Radius.large, style: .continuous)
-                .strokeBorder(DesignTokens.borderStrong, lineWidth: 1)
-        )
+        .modifier(GlassPanelModifier(cornerRadius: DesignTokens.Radius.large, opacity: state.panelOpacity))
         .contentShape(RoundedRectangle(cornerRadius: DesignTokens.Radius.large, style: .continuous))
         .onTapGesture {
             state.isCollapsed = false
@@ -362,6 +403,13 @@ struct KeyBarView: View {
         return VStack(alignment: .leading, spacing: 8) {
             headerBar
 
+            if state.showOpacityBar {
+                GlassOpacityControl(opacity: Binding(
+                    get: { state.panelOpacity },
+                    set: { state.setOpacity($0, showToast: false) }
+                ))
+            }
+
             if !state.isAccessibilityGranted {
                 accessibilityBanner
             }
@@ -373,7 +421,7 @@ struct KeyBarView: View {
             gridSection(items: ShortcutConfig.quickPaging, preset: preset)
 
             Rectangle()
-                .fill(DesignTokens.borderSubtle)
+                .fill(DesignTokens.glassBorderSubtle(opacity: state.panelOpacity))
                 .frame(height: 1)
                 .padding(.vertical, 2)
 
@@ -383,14 +431,7 @@ struct KeyBarView: View {
         }
         .padding(12)
         .frame(width: preset.panelWidth, alignment: .topLeading)
-        .background(
-            RoundedRectangle(cornerRadius: DesignTokens.Radius.large, style: .continuous)
-                .fill(DesignTokens.panelSurface)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: DesignTokens.Radius.large, style: .continuous)
-                .strokeBorder(DesignTokens.borderStrong, lineWidth: 1)
-        )
+        .modifier(GlassPanelModifier(cornerRadius: DesignTokens.Radius.large, opacity: state.panelOpacity))
     }
 
     // MARK: - Mode 2: Single Rail (1-column edge strip)
@@ -435,17 +476,10 @@ struct KeyBarView: View {
                 railKeyColumn(items: items, preset: preset)
             }
         }
-        .padding(.horizontal, 6)
+        .padding(.horizontal, 5)
         .padding(.vertical, 8)
         .frame(width: preset.railWidth, alignment: .top)
-        .background(
-            RoundedRectangle(cornerRadius: DesignTokens.Radius.large, style: .continuous)
-                .fill(DesignTokens.panelSurface)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: DesignTokens.Radius.large, style: .continuous)
-                .strokeBorder(DesignTokens.borderStrong, lineWidth: 1)
-        )
+        .modifier(GlassPanelModifier(cornerRadius: DesignTokens.Radius.large, opacity: state.panelOpacity))
     }
 
     // MARK: - Mode 3A: Dual Rail Left (Persistent Core)
@@ -467,7 +501,7 @@ struct KeyBarView: View {
             }
 
             Rectangle()
-                .fill(DesignTokens.borderSubtle)
+                .fill(DesignTokens.glassBorderSubtle(opacity: state.panelOpacity))
                 .frame(height: 1)
                 .padding(.vertical, 2)
 
@@ -506,17 +540,10 @@ struct KeyBarView: View {
                 dualLeftKeys
             }
         }
-        .padding(.horizontal, 6)
+        .padding(.horizontal, 5)
         .padding(.vertical, 8)
         .frame(width: preset.railWidth, alignment: .top)
-        .background(
-            RoundedRectangle(cornerRadius: DesignTokens.Radius.large, style: .continuous)
-                .fill(DesignTokens.panelSurface)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: DesignTokens.Radius.large, style: .continuous)
-                .strokeBorder(DesignTokens.borderStrong, lineWidth: 1)
-        )
+        .modifier(GlassPanelModifier(cornerRadius: DesignTokens.Radius.large, opacity: state.panelOpacity))
     }
 
     // MARK: - Mode 3B: Dual Rail Right (Context Functions)
@@ -545,17 +572,10 @@ struct KeyBarView: View {
                 railKeyColumn(items: items, preset: preset)
             }
         }
-        .padding(.horizontal, 6)
+        .padding(.horizontal, 5)
         .padding(.vertical, 8)
         .frame(width: preset.railWidth, alignment: .top)
-        .background(
-            RoundedRectangle(cornerRadius: DesignTokens.Radius.large, style: .continuous)
-                .fill(DesignTokens.panelSurface)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: DesignTokens.Radius.large, style: .continuous)
-                .strokeBorder(DesignTokens.borderStrong, lineWidth: 1)
-        )
+        .modifier(GlassPanelModifier(cornerRadius: DesignTokens.Radius.large, opacity: state.panelOpacity))
     }
 
     // MARK: - Rail Shared Helpers
@@ -594,7 +614,8 @@ struct KeyBarView: View {
 
     private func railControlsRow(isLarge: Bool) -> some View {
         let height: CGFloat = isLarge ? 26 : 22
-        return HStack(spacing: 4) {
+        let pct = Int(round(state.panelOpacity * 100))
+        return HStack(spacing: 3) {
             RailMicroButton(
                 title: isLarge ? "标" : "大",
                 symbol: nil,
@@ -604,6 +625,16 @@ struct KeyBarView: View {
                 state.sizePreset = isLarge ? .standard : .large
             }
             .help(isLarge ? "切换标准尺寸" : "切换大按钮模式")
+
+            RailMicroButton(
+                title: nil,
+                symbol: "circle.lefthalf.filled",
+                height: height,
+                isLarge: isLarge
+            ) {
+                state.cycleOpacityPreset()
+            }
+            .help("切换透明度（当前 \(pct)%）")
 
             RailMicroButton(
                 title: nil,
@@ -620,6 +651,7 @@ struct KeyBarView: View {
     private func railSectionTabs(isLarge: Bool) -> some View {
         let columns = Array(repeating: GridItem(.flexible(), spacing: 3), count: 2)
         let tabHeight: CGFloat = isLarge ? 26 : 22
+        let op = state.panelOpacity
         return LazyVGrid(columns: columns, spacing: 3) {
             ForEach(RailSection.allCases) { section in
                 let selected = state.activeRailSection == section
@@ -630,7 +662,7 @@ struct KeyBarView: View {
                     .frame(height: tabHeight)
                     .background(
                         RoundedRectangle(cornerRadius: DesignTokens.Radius.small, style: .continuous)
-                            .fill(selected ? DesignTokens.keySurface : Color.clear)
+                            .fill(selected ? DesignTokens.glassKeySurface(opacity: op) : Color.clear)
                     )
                     .overlay(
                         RoundedRectangle(cornerRadius: DesignTokens.Radius.small, style: .continuous)
@@ -645,12 +677,13 @@ struct KeyBarView: View {
         .padding(3)
         .background(
             RoundedRectangle(cornerRadius: DesignTokens.Radius.medium, style: .continuous)
-                .fill(DesignTokens.groupSurface)
+                .fill(DesignTokens.glassGroupSurface(opacity: op))
         )
     }
 
     private func dualRightTabBar(isLarge: Bool) -> some View {
         let tabHeight: CGFloat = isLarge ? 26 : 22
+        let op = state.panelOpacity
         return HStack(spacing: 2) {
             ForEach(ShortcutTab.allCases) { tab in
                 let selected = state.activeTab == tab
@@ -663,7 +696,7 @@ struct KeyBarView: View {
                     .frame(height: tabHeight)
                     .background(
                         RoundedRectangle(cornerRadius: DesignTokens.Radius.small, style: .continuous)
-                            .fill(selected ? DesignTokens.keySurface : Color.clear)
+                            .fill(selected ? DesignTokens.glassKeySurface(opacity: op) : Color.clear)
                     )
                     .overlay(
                         RoundedRectangle(cornerRadius: DesignTokens.Radius.small, style: .continuous)
@@ -678,7 +711,7 @@ struct KeyBarView: View {
         .padding(3)
         .background(
             RoundedRectangle(cornerRadius: DesignTokens.Radius.medium, style: .continuous)
-                .fill(DesignTokens.groupSurface)
+                .fill(DesignTokens.glassGroupSurface(opacity: op))
         )
     }
 
@@ -694,7 +727,9 @@ struct KeyBarView: View {
 
     // MARK: - Panel Header
     private var headerBar: some View {
-        HStack(spacing: 6) {
+        let isLarge = state.sizePreset == .large
+        let pct = Int(round(state.panelOpacity * 100))
+        return HStack(spacing: 5) {
             Circle()
                 .fill(state.isAccessibilityGranted ? DesignTokens.success : DesignTokens.warning)
                 .frame(width: 7, height: 7)
@@ -720,23 +755,34 @@ struct KeyBarView: View {
 
             Spacer(minLength: 4)
 
-            LayoutModeSwitcher(current: state.layoutMode, compact: false, isLarge: state.sizePreset == .large) { mode in
+            LayoutModeSwitcher(current: state.layoutMode, compact: false, isLarge: isLarge) { mode in
                 state.switchLayoutMode(mode)
             }
 
             HeaderIconButton(
-                title: state.sizePreset == .large ? "标准" : "大按钮",
-                symbol: state.sizePreset == .large ? "rectangle.compress.vertical" : "rectangle.expand.vertical"
+                title: isLarge ? "\(pct)%" : nil,
+                symbol: "circle.lefthalf.filled",
+                isActive: state.showOpacityBar
+            ) {
+                state.showOpacityBar.toggle()
+            }
+            .help("展开/收起面板透明度调节（当前 \(pct)%）")
+
+            HeaderIconButton(
+                title: isLarge ? "标准" : nil,
+                symbol: isLarge ? "rectangle.compress.vertical" : "rectangle.expand.vertical"
             ) {
                 state.sizePreset = state.sizePreset == .standard ? .large : .standard
             }
+            .help(isLarge ? "切换标准尺寸" : "切换大按钮模式")
 
             HeaderIconButton(
-                title: "收起",
+                title: isLarge ? "收起" : nil,
                 symbol: "chevron.up"
             ) {
                 state.isCollapsed = true
             }
+            .help("收起为胶囊")
         }
         .frame(height: 28)
     }
@@ -836,7 +882,8 @@ struct KeyBarView: View {
 
     // MARK: - Tabs (Panel)
     private func tabBar(preset: DesignTokens.SizePreset) -> some View {
-        HStack(spacing: 4) {
+        let op = state.panelOpacity
+        return HStack(spacing: 4) {
             ForEach(ShortcutTab.allCases) { tab in
                 let selected = state.activeTab == tab
                 Text(tab.rawValue)
@@ -846,7 +893,7 @@ struct KeyBarView: View {
                     .frame(height: preset == .large ? 26 : 22)
                     .background(
                         RoundedRectangle(cornerRadius: DesignTokens.Radius.small, style: .continuous)
-                            .fill(selected ? DesignTokens.keySurface : Color.clear)
+                            .fill(selected ? DesignTokens.glassKeySurface(opacity: op) : Color.clear)
                     )
                     .overlay(
                         RoundedRectangle(cornerRadius: DesignTokens.Radius.small, style: .continuous)
@@ -861,7 +908,7 @@ struct KeyBarView: View {
         .padding(3)
         .background(
             RoundedRectangle(cornerRadius: DesignTokens.Radius.medium, style: .continuous)
-                .fill(DesignTokens.groupSurface)
+                .fill(DesignTokens.glassGroupSurface(opacity: op))
         )
     }
 
@@ -880,11 +927,82 @@ struct KeyBarView: View {
 
 // MARK: - Reusable Controls
 
+private struct GlassOpacityControl: View {
+    @Binding var opacity: Double
+
+    private let minVal = DesignTokens.OpacityPreset.minValue
+    private let maxVal = DesignTokens.OpacityPreset.maxValue
+
+    private var normalized: Double {
+        let clamped = DesignTokens.clampedOpacity(opacity)
+        return (clamped - minVal) / (maxVal - minVal)
+    }
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "circle.lefthalf.filled")
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundColor(DesignTokens.textSecondary)
+
+            GeometryReader { geo in
+                let trackW = max(1, geo.size.width)
+                let fillW = max(12, trackW * CGFloat(normalized))
+                ZStack(alignment: .leading) {
+                    Capsule()
+                        .fill(DesignTokens.glassBorderSubtle(opacity: opacity))
+                        .frame(height: 10)
+
+                    Capsule()
+                        .fill(DesignTokens.accent.opacity(0.85))
+                        .frame(width: fillW, height: 10)
+
+                    // Subtle tick marks for 55%, 70%, 85%
+                    ForEach([0.55, 0.70, 0.85], id: \.self) { mark in
+                        let markPos = CGFloat((mark - minVal) / (maxVal - minVal)) * trackW
+                        Circle()
+                            .fill(Color.white.opacity(mark <= opacity ? 0.65 : 0.35))
+                            .frame(width: 3, height: 3)
+                            .offset(x: markPos - 1.5)
+                    }
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .contentShape(Rectangle())
+                .gesture(
+                    DragGesture(minimumDistance: 0)
+                        .onChanged { value in
+                            let ratio = min(1.0, max(0.0, Double(value.location.x / trackW)))
+                            let next = minVal + ratio * (maxVal - minVal)
+                            opacity = (next * 100).rounded() / 100
+                        }
+                )
+            }
+            .frame(height: 22)
+
+            Text("\(Int(round(opacity * 100)))%")
+                .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+                .foregroundColor(DesignTokens.textPrimary)
+                .frame(width: 34, alignment: .trailing)
+        }
+        .padding(.horizontal, 8)
+        .frame(height: 26)
+        .background(
+            RoundedRectangle(cornerRadius: DesignTokens.Radius.medium, style: .continuous)
+                .fill(DesignTokens.glassGroupSurface(opacity: opacity))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: DesignTokens.Radius.medium, style: .continuous)
+                .strokeBorder(DesignTokens.glassBorderSubtle(opacity: opacity), lineWidth: 1)
+        )
+    }
+}
+
 private struct LayoutModeSwitcher: View {
     let current: DesignTokens.LayoutMode
     let compact: Bool
     let isLarge: Bool
     let onSelect: (DesignTokens.LayoutMode) -> Void
+
+    @Environment(\.glassOpacity) private var glassOpacity
 
     var body: some View {
         let innerHeight: CGFloat = compact ? (isLarge ? 20 : 16) : 18
@@ -902,7 +1020,7 @@ private struct LayoutModeSwitcher: View {
                     .frame(height: innerHeight)
                     .background(
                         RoundedRectangle(cornerRadius: DesignTokens.Radius.small, style: .continuous)
-                            .fill(selected ? DesignTokens.keySurface : Color.clear)
+                            .fill(selected ? DesignTokens.glassKeySurface(opacity: glassOpacity) : Color.clear)
                     )
                     .overlay(
                         RoundedRectangle(cornerRadius: DesignTokens.Radius.small, style: .continuous)
@@ -918,11 +1036,11 @@ private struct LayoutModeSwitcher: View {
         .padding(3)
         .background(
             RoundedRectangle(cornerRadius: DesignTokens.Radius.small, style: .continuous)
-                .fill(DesignTokens.groupSurface)
+                .fill(DesignTokens.glassGroupSurface(opacity: glassOpacity))
         )
         .overlay(
             RoundedRectangle(cornerRadius: DesignTokens.Radius.small, style: .continuous)
-                .strokeBorder(DesignTokens.borderSubtle, lineWidth: 1)
+                .strokeBorder(DesignTokens.glassBorderSubtle(opacity: glassOpacity), lineWidth: 1)
         )
     }
 }
@@ -934,6 +1052,7 @@ private struct RailMicroButton: View {
     let isLarge: Bool
     let action: () -> Void
 
+    @Environment(\.glassOpacity) private var glassOpacity
     @State private var isHovered = false
 
     var body: some View {
@@ -951,11 +1070,11 @@ private struct RailMicroButton: View {
         .frame(height: height)
         .background(
             RoundedRectangle(cornerRadius: DesignTokens.Radius.small, style: .continuous)
-                .fill(isHovered ? DesignTokens.keyHover : DesignTokens.groupSurface)
+                .fill(isHovered ? DesignTokens.glassKeyHover(opacity: glassOpacity) : DesignTokens.glassGroupSurface(opacity: glassOpacity))
         )
         .overlay(
             RoundedRectangle(cornerRadius: DesignTokens.Radius.small, style: .continuous)
-                .strokeBorder(DesignTokens.borderSubtle, lineWidth: 1)
+                .strokeBorder(DesignTokens.glassBorderSubtle(opacity: glassOpacity), lineWidth: 1)
         )
         .contentShape(Rectangle())
         .onHover { isHovered = $0 }
@@ -1048,12 +1167,13 @@ private struct CompactModifierCell: View {
     let isLarge: Bool
     let action: () -> Void
 
+    @Environment(\.glassOpacity) private var glassOpacity
     @State private var isHovered = false
 
     var body: some View {
         let bg: Color = {
             switch state {
-            case .off: return isHovered ? DesignTokens.keyHover : DesignTokens.groupSurface
+            case .off: return isHovered ? DesignTokens.glassKeyHover(opacity: glassOpacity) : DesignTokens.glassGroupSurface(opacity: glassOpacity)
             case .armed: return DesignTokens.accentSoft
             case .locked: return DesignTokens.warning
             }
@@ -1069,7 +1189,7 @@ private struct CompactModifierCell: View {
 
         let border: Color = {
             switch state {
-            case .off: return DesignTokens.borderSubtle
+            case .off: return DesignTokens.glassBorderSubtle(opacity: glassOpacity)
             case .armed: return DesignTokens.accentBorder
             case .locked: return DesignTokens.warning
             }
@@ -1105,30 +1225,35 @@ private struct CompactModifierCell: View {
 }
 
 private struct HeaderIconButton: View {
-    let title: String
+    let title: String?
     let symbol: String
+    var isActive: Bool = false
     let action: () -> Void
 
+    @Environment(\.glassOpacity) private var glassOpacity
     @State private var isHovered = false
 
     var body: some View {
         HStack(spacing: 3) {
             Image(systemName: symbol)
-                .font(.system(size: 10, weight: .semibold))
-            Text(title)
-                .font(.system(size: 10.5, weight: .medium))
-                .lineLimit(1)
+                .font(.system(size: 10.5, weight: .semibold))
+            if let title {
+                Text(title)
+                    .font(.system(size: 10.5, weight: .medium))
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+            }
         }
-        .foregroundColor(DesignTokens.textSecondary)
-        .padding(.horizontal, 7)
-        .padding(.vertical, 4)
+        .foregroundColor(isActive ? DesignTokens.accent : DesignTokens.textSecondary)
+        .padding(.horizontal, title == nil ? 6 : 7)
+        .frame(minWidth: 24, minHeight: 22)
         .background(
             RoundedRectangle(cornerRadius: DesignTokens.Radius.small, style: .continuous)
-                .fill(isHovered ? DesignTokens.keyHover : DesignTokens.groupSurface)
+                .fill(isActive ? DesignTokens.accentSoft : (isHovered ? DesignTokens.glassKeyHover(opacity: glassOpacity) : DesignTokens.glassGroupSurface(opacity: glassOpacity)))
         )
         .overlay(
             RoundedRectangle(cornerRadius: DesignTokens.Radius.small, style: .continuous)
-                .strokeBorder(DesignTokens.borderSubtle, lineWidth: 1)
+                .strokeBorder(isActive ? DesignTokens.accentBorder : DesignTokens.glassBorderSubtle(opacity: glassOpacity), lineWidth: 1)
         )
         .contentShape(Rectangle())
         .onHover { isHovered = $0 }
@@ -1143,12 +1268,13 @@ private struct ModifierButtonView: View {
     let isLarge: Bool
     let action: () -> Void
 
+    @Environment(\.glassOpacity) private var glassOpacity
     @State private var isHovered = false
 
     var body: some View {
         let bg: Color = {
             switch state {
-            case .off: return isHovered ? DesignTokens.keyHover : DesignTokens.groupSurface
+            case .off: return isHovered ? DesignTokens.glassKeyHover(opacity: glassOpacity) : DesignTokens.glassGroupSurface(opacity: glassOpacity)
             case .armed: return DesignTokens.accentSoft
             case .locked: return DesignTokens.warning
             }
@@ -1164,7 +1290,7 @@ private struct ModifierButtonView: View {
 
         let border: Color = {
             switch state {
-            case .off: return DesignTokens.borderSubtle
+            case .off: return DesignTokens.glassBorderSubtle(opacity: glassOpacity)
             case .armed: return DesignTokens.accentBorder
             case .locked: return DesignTokens.warning
             }
@@ -1207,6 +1333,7 @@ private struct KeyButtonView: View {
     var isRail: Bool = false
     let action: () -> Void
 
+    @Environment(\.glassOpacity) private var glassOpacity
     @State private var isPressed = false
     @State private var isHovered = false
     @State private var repeatStartTimer: Timer?
@@ -1252,11 +1379,11 @@ private struct KeyButtonView: View {
         .frame(height: buttonHeight)
         .background(
             RoundedRectangle(cornerRadius: isRail ? DesignTokens.Radius.small : DesignTokens.Radius.medium, style: .continuous)
-                .fill(isPressed ? DesignTokens.keyPressed : (isHovered ? DesignTokens.keyHover : DesignTokens.keySurface))
+                .fill(isPressed ? DesignTokens.glassKeyPressed(opacity: glassOpacity) : (isHovered ? DesignTokens.glassKeyHover(opacity: glassOpacity) : DesignTokens.glassKeySurface(opacity: glassOpacity)))
         )
         .overlay(
             RoundedRectangle(cornerRadius: isRail ? DesignTokens.Radius.small : DesignTokens.Radius.medium, style: .continuous)
-                .strokeBorder(isPressed ? DesignTokens.accentBorder : DesignTokens.borderSubtle, lineWidth: 1)
+                .strokeBorder(isPressed ? DesignTokens.accentBorder : DesignTokens.glassBorderSubtle(opacity: glassOpacity), lineWidth: 1)
         )
         .scaleEffect(isPressed ? 0.97 : 1.0)
         .animation(.easeOut(duration: 0.08), value: isPressed)

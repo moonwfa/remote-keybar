@@ -1,7 +1,100 @@
 import AppKit
 import SwiftUI
 
+private struct GlassOpacityKey: EnvironmentKey {
+    static let defaultValue: Double = DesignTokens.OpacityPreset.defaultValue
+}
+
+private struct IsPreviewRenderKey: EnvironmentKey {
+    static let defaultValue: Bool = false
+}
+
+extension EnvironmentValues {
+    var glassOpacity: Double {
+        get { self[GlassOpacityKey.self] }
+        set { self[GlassOpacityKey.self] = newValue }
+    }
+
+    var isPreviewRender: Bool {
+        get { self[IsPreviewRenderKey.self] }
+        set { self[IsPreviewRenderKey.self] = newValue }
+    }
+}
+
+struct FrostedGlassBackdrop: NSViewRepresentable {
+    var material: NSVisualEffectView.Material = .hudWindow
+    var blendingMode: NSVisualEffectView.BlendingMode = .behindWindow
+
+    func makeNSView(context: Context) -> NSVisualEffectView {
+        let view = NSVisualEffectView()
+        view.material = material
+        view.blendingMode = blendingMode
+        view.state = .active
+        view.isEmphasized = false
+        return view
+    }
+
+    func updateNSView(_ nsView: NSVisualEffectView, context: Context) {
+        nsView.material = material
+        nsView.blendingMode = blendingMode
+        nsView.state = .active
+        nsView.isEmphasized = false
+    }
+}
+
+struct GlassPanelModifier: ViewModifier {
+    let cornerRadius: CGFloat
+    let opacity: Double
+
+    @Environment(\.isPreviewRender) private var isPreviewRender
+
+    func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+        let clamped = DesignTokens.clampedOpacity(opacity)
+
+        content
+            .background {
+                if isPreviewRender {
+                    shape.fill(DesignTokens.glassPreviewFallback(opacity: clamped))
+                } else {
+                    ZStack {
+                        FrostedGlassBackdrop(material: .hudWindow, blendingMode: .behindWindow)
+                            .clipShape(shape)
+                        shape.fill(DesignTokens.glassPanelTint(opacity: clamped))
+                    }
+                }
+            }
+            .overlay(
+                shape.strokeBorder(DesignTokens.glassBorderStrong(opacity: clamped), lineWidth: 1)
+            )
+    }
+}
+
 enum DesignTokens {
+    enum OpacityPreset {
+        static let minValue: Double = 0.30
+        static let maxValue: Double = 1.00
+        static let defaultValue: Double = 0.70
+        static let allPresets: [Double] = [0.35, 0.55, 0.70, 0.85, 1.00]
+        static let cyclePresets: [Double] = [0.40, 0.55, 0.70, 0.85, 1.00]
+
+        static func menuTitle(for value: Double) -> String {
+            let pct = Int(round(value * 100))
+            switch pct {
+            case 35: return "35%（极简透视）"
+            case 55: return "55%（轻盈毛玻璃）"
+            case 70: return "70%（默认毛玻璃）"
+            case 85: return "85%（清晰毛玻璃）"
+            case 100: return "100%（浓郁毛玻璃）"
+            default: return "\(pct)%"
+            }
+        }
+    }
+
+    static func clampedOpacity(_ value: Double) -> Double {
+        min(OpacityPreset.maxValue, max(OpacityPreset.minValue, value))
+    }
+
     private static func dynamicColor(light: UInt32, dark: UInt32, alpha: CGFloat = 1.0) -> Color {
         Color(
             nsColor: NSColor(name: nil) { appearance in
@@ -15,7 +108,104 @@ enum DesignTokens {
         )
     }
 
-    // Surfaces
+    private static func dynamicColor(
+        light: UInt32,
+        lightAlpha: CGFloat,
+        dark: UInt32,
+        darkAlpha: CGFloat
+    ) -> Color {
+        Color(
+            nsColor: NSColor(name: nil) { appearance in
+                let isDark = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+                let hex = isDark ? dark : light
+                let alpha = isDark ? darkAlpha : lightAlpha
+                let r = CGFloat((hex >> 16) & 0xFF) / 255.0
+                let g = CGFloat((hex >> 8) & 0xFF) / 255.0
+                let b = CGFloat(hex & 0xFF) / 255.0
+                return NSColor(srgbRed: r, green: g, blue: b, alpha: alpha)
+            }
+        )
+    }
+
+    // Glass Surfaces (Frosted macOS Control Center style)
+    static func glassPanelTint(opacity: Double) -> Color {
+        let op = clampedOpacity(opacity)
+        return dynamicColor(
+            light: 0xFFFFFF,
+            lightAlpha: 0.18 + 0.14 * op,
+            dark: 0x14171F,
+            darkAlpha: 0.16 + 0.22 * op
+        )
+    }
+
+    static func glassPreviewFallback(opacity: Double) -> Color {
+        let op = clampedOpacity(opacity)
+        return dynamicColor(
+            light: 0xF2F4F8,
+            lightAlpha: 0.58 + 0.30 * op,
+            dark: 0x181C26,
+            darkAlpha: 0.58 + 0.30 * op
+        )
+    }
+
+    static func glassGroupSurface(opacity: Double) -> Color {
+        dynamicColor(
+            light: 0x0F172A,
+            lightAlpha: 0.06,
+            dark: 0x000000,
+            darkAlpha: 0.24
+        )
+    }
+
+    static func glassKeySurface(opacity: Double) -> Color {
+        let op = clampedOpacity(opacity)
+        return dynamicColor(
+            light: 0xFFFFFF,
+            lightAlpha: max(0.28, op * 0.74),
+            dark: 0xFFFFFF,
+            darkAlpha: max(0.08, op * 0.17)
+        )
+    }
+
+    static func glassKeyHover(opacity: Double) -> Color {
+        let op = clampedOpacity(opacity)
+        return dynamicColor(
+            light: 0xFFFFFF,
+            lightAlpha: max(0.42, op * 0.90),
+            dark: 0xFFFFFF,
+            darkAlpha: max(0.14, op * 0.26)
+        )
+    }
+
+    static func glassKeyPressed(opacity: Double) -> Color {
+        let op = clampedOpacity(opacity)
+        return dynamicColor(
+            light: 0xDCE6F7,
+            lightAlpha: max(0.45, op * 0.82),
+            dark: 0xFFFFFF,
+            darkAlpha: max(0.22, op * 0.36)
+        )
+    }
+
+    static func glassBorderSubtle(opacity: Double) -> Color {
+        dynamicColor(
+            light: 0x0F172A,
+            lightAlpha: 0.11,
+            dark: 0xFFFFFF,
+            darkAlpha: 0.13
+        )
+    }
+
+    static func glassBorderStrong(opacity: Double) -> Color {
+        dynamicColor(
+            light: 0x0F172A,
+            lightAlpha: 0.18,
+            dark: 0xFFFFFF,
+            darkAlpha: 0.22
+        )
+    }
+
+    // Legacy static surfaces (kept for reference / semantic compatibility)
     static let panelSurface = dynamicColor(light: 0xF7F8FA, dark: 0x14171F, alpha: 0.96)
     static let groupSurface = dynamicColor(light: 0xECEFF4, dark: 0x1A1E28, alpha: 0.9)
     static let keySurface = dynamicColor(light: 0xFFFFFF, dark: 0x1F2430, alpha: 1.0)

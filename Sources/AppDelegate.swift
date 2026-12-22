@@ -14,6 +14,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var menu: NSMenu!
     private var toggleCollapseItem: NSMenuItem!
     private var largeSizeItem: NSMenuItem!
+    private var opacitySubmenuItem: NSMenuItem!
+    private var opacityItems: [Double: NSMenuItem] = [:]
     private var modeItems: [DesignTokens.LayoutMode: NSMenuItem] = [:]
     private var dockLeftItem: NSMenuItem!
     private var dockRightItem: NSMenuItem!
@@ -29,6 +31,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         state.onLayoutModeChange = { [weak self] in
             self?.syncPanels(modeChanged: true)
+        }
+        state.onOpacityChange = { [weak self] opacity in
+            self?.applyOpacityToPanels(opacity)
+            self?.refreshMenuState()
         }
         state.panelFramesProvider = { [weak self] in
             guard let self else { return [] }
@@ -59,6 +65,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         secondaryPanel = NonActivatingPanel(rootView: secondaryView)
 
         syncPanels(modeChanged: true)
+        applyOpacityToPanels(state.panelOpacity)
 
         setupStatusItem()
         startPermissionPolling()
@@ -209,6 +216,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         largeSizeItem.target = self
         menu.addItem(largeSizeItem)
 
+        opacitySubmenuItem = NSMenuItem(title: "面板透明度（70%）", action: nil, keyEquivalent: "")
+        let opacityMenu = NSMenu()
+        for preset in DesignTokens.OpacityPreset.allPresets {
+            let item = NSMenuItem(
+                title: DesignTokens.OpacityPreset.menuTitle(for: preset),
+                action: #selector(selectOpacityPreset(_:)),
+                keyEquivalent: ""
+            )
+            item.target = self
+            item.representedObject = preset
+            opacityItems[preset] = item
+            opacityMenu.addItem(item)
+        }
+        opacitySubmenuItem.submenu = opacityMenu
+        menu.addItem(opacitySubmenuItem)
+
         menu.addItem(.separator())
 
         for mode in DesignTokens.LayoutMode.allCases {
@@ -254,6 +277,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func refreshMenuState() {
         toggleCollapseItem?.title = state.isCollapsed ? "展开面板" : "收起为胶囊"
         largeSizeItem?.state = state.sizePreset == .large ? .on : .off
+
+        let pct = Int(round(state.panelOpacity * 100))
+        opacitySubmenuItem?.title = "面板透明度（\(pct)%）"
+        let nearest = DesignTokens.OpacityPreset.allPresets.min { abs($0 - state.panelOpacity) < abs($1 - state.panelOpacity) }
+        for (preset, item) in opacityItems {
+            item.state = (nearest == preset) ? .on : .off
+        }
 
         for (mode, item) in modeItems {
             item.state = state.layoutMode == mode ? .on : .off
@@ -310,6 +340,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc private func toggleLargeSize() {
         state.sizePreset = state.sizePreset == .large ? .standard : .large
+    }
+
+    @objc private func selectOpacityPreset(_ sender: NSMenuItem) {
+        guard let value = sender.representedObject as? Double else { return }
+        state.setOpacity(value, showToast: true)
+    }
+
+    private func applyOpacityToPanels(_ opacity: Double) {
+        primaryPanel?.applyPanelOpacity(opacity)
+        secondaryPanel?.applyPanelOpacity(opacity)
     }
 
     @objc private func selectLayoutMode(_ sender: NSMenuItem) {
